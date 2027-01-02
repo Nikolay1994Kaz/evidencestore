@@ -151,6 +151,9 @@ manager = director
 #cloud_models = gpt-5.2
 #cloud_group = Staff
 #cloud_limit = 50
+# The same in tokens, all that the cloud reads and writes for a person: no limit without
+# the line, 0 takes it off. The report of the month on the manager's page helps to choose.
+#cloud_tokens = 300000
 # Words that make a question private, where there is no [model] to name them in.
 #words = Romashka LLP, project Falcon
 
@@ -201,7 +204,7 @@ KNOWN = {
     "postgres": ("title", "host", "port", "database", "sslmode", "sslrootcert", "tables", "writers", "approve_over", "approvers", "prepare", "keep_changes", "agents_only", "listen_port"),
     "system": ("title", "kind", "url", "writers", "approve_over", "approvers", "listen_port"),
     "1c": ("title", "url", "user", "password_file", "writers", "approve_over", "approvers", "listen_port"),
-    "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit", "words", "databases", "agent_model", "agent_steps",
+    "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit", "cloud_tokens", "words", "databases", "agent_model", "agent_steps",
              "sso", "sso_client_id", "sso_secret_file", "sso_tenant", "sso_url"),
     "store": ("time_stamps", "backup", "mirror", "months"),
     "monitoring": ("language", "port", "days", "name"),
@@ -569,7 +572,7 @@ def plan(sections, have, here):
         for m in words(chat.get("models")):
             a += ["--model", m]
         for k, flag in (("default_model", "--default-model"), ("language", "--language"), ("contact", "--contact"), ("port", "--port"),
-                        ("embeddings", "--embeddings"), ("cloud_url", "--cloud"), ("cloud_group", "--cloud-group"), ("cloud_limit", "--cloud-limit"),
+                        ("embeddings", "--embeddings"), ("cloud_url", "--cloud"), ("cloud_group", "--cloud-group"), ("cloud_limit", "--cloud-limit"), ("cloud_tokens", "--cloud-tokens"),
                         ("agent_model", "--agent-model"), ("agent_steps", "--agent-steps")):
             if chat.get(k):
                 a += [flag, chat[k]]

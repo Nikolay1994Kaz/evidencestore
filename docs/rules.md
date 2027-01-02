@@ -111,9 +111,10 @@ These are errors of the file: a group named twice, a group with nobody in it, th
 |---|---|---|---|
 | `route` | a route of the gateway, such as `"/cloud"`, or `"*"` | required | The route the rule opens. `"*"` is every route |
 | `limit` | `"N/day"`, N from 1 to 1,000,000 | no limit | How many requests a day each person may send on the route |
+| `tokens` | `"N/day"`, N from 1,000 to 10,000,000,000 | no limit | How many [tokens a day](#a-limit-in-tokens) the model may read and write for each person on the route |
 | `private` | `"local"` or `"labels"` | not set | Requires that the route checks for private data and keeps it out of the cloud: what it finds goes to the office's own model, or [a label](private-requests.md#labels-in-place-of-private-data) stands for it in the cloud |
 
-The gateway does not start with a route it does not have, with another form of `limit`, or with another value of `private`.
+The gateway does not start with a route it does not have, with another form of `limit` or `tokens`, or with another value of `private`.
 
 **What `private` does.** The check for private data is a setting of the route ([Private requests](private-requests.md)), and it works for everyone on that route. The word in the rule makes sure that the check is there: a rule with `"private": "local"` is refused if its route has no `private` in the settings of the gateway and does not lead to the office's own model, and one with `"private": "labels"` if its route has no `labels`. There is no value that lets private data into the cloud: a route that does no more than record it has no such word in its rule.
 
@@ -246,6 +247,28 @@ The server needs the section `approvals`, and somebody has to be allowed to deci
 ```
 
 `ivanov` and `petrova` have 50 requests a day to the cloud each, and each person of Sales has 10. If `petrova` works in Sales, she still has 50: rule 1 comes first. Everyone may use the office's own model without a limit. Nobody else reaches the cloud.
+
+### A limit in tokens
+
+Fifty short questions and fifty questions about a long contract are the same number of requests, and the second costs a hundred times more. `tokens` limits what a cloud charges for:
+
+```json
+{"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "tokens": "300000/day", "private": "local"}
+```
+
+A rule may have both limits, one of them, or none. The one that is used up first closes the route until midnight by the gateway's clock.
+
+**What counts.** All that the model has read and written for the person on that route today: the questions, the documents, the whole conversation that the chat sends again with every question, and the answers. What the model took from its cache counts too. It is the number the [manager's page](manager-page.md#the-report-of-a-month) shows, so choose the limit by it: the report of the month has the biggest day of each person.
+
+- The steps of an assistant's task count, although they [are not requests of the limit](#at-the-gateway): they cost real tokens. So a task can stop in the middle when the tokens of the day end. What it has already changed stays changed, and the journal shows it.
+- What goes to the office's own model instead of the cloud, such as a question with private data, does not count towards the cloud's limit.
+- The count starts at midnight, whether the rule was there then or not. A limit that you add at noon counts the morning too.
+
+**The last answer may go over.** The gateway looks at the count before it sends a request, and never cuts an answer that has begun: nobody knows beforehand how long it will be. While an answer is on its way, the gateway counts the length of the request itself, so a program that sends thirty requests at once does not get past the limit with all of them.
+
+**When the model gives no count.** A model names the tokens at the end of an answer, when the program has asked it to. The office's chat asks ([The chat](chat.md)). If the program did not ask, or the person stopped the answer, the gateway estimates: four bytes of text are a token, and a picture or a file without text is a thousand. The receipt of the answer then says `"estimated": true`.
+
+A limit in tokens is not a limit in money. Prices differ between models, and what is read from a cache costs less than what is read anew.
 
 ### Close a database to everyone
 
@@ -425,6 +448,7 @@ Common messages:
 | `rule 1: private "local", but the route /cloud has no private upstream (the local model) to send what is found to` | Give the route its `private` in the settings of the gateway, or take the word out of the rule |
 | `rule 1: private "labels", but the route /cloud puts no labels in place of what is found: "labels": true at the route` | Give the route `"labels": true` in the settings of the gateway, or take the word out of the rule |
 | `limit "50": requests a day, from 1 to 1000000: "50/day"` | Write `"50/day"` |
+| `tokens "300/day": tokens a day, from 1000 to 10000000000: "200000/day"` | Fewer than a thousand tokens end with the first question. Is it a number of requests? That is `limit` |
 | `"access": "write" needs row_limit: how many rows one action may change` | Add the limit. A rule to write has to have it |
 | `row_limit, window_rows: for "access": "write" only: a rule to read changes nothing` | Take these words out, or write `"access": "write"` |
 | `window_rows 20 is less than row_limit 50: one action could never change as many rows as row_limit lets it` | Raise `window_rows` or lower `row_limit` |
@@ -443,7 +467,8 @@ Every receipt of a request or a call has the section `policy`:
 | `version` | all | The SHA-256 of the rules file. `sha256sum` finds the file of that version |
 | `rule` | all | The number of the rule that decided. Absent when no rule fitted |
 | `count`, `limit` | the gateway | Which request of the day it was, and the limit of the rule |
-| `refused` | the gateway | `no-rule` or `limit` when the rules refused the request |
+| `tokens`, `tokens_limit` | the gateway | How many tokens the person had used today before this request, and the limit of the rule. Only under a rule with `tokens` |
+| `refused` | the gateway | `no-rule`, `limit` or `tokens` when the rules refused the request |
 
 The manager's page shows the rule and the version next to the action. The log names each new version with its rules. The receipt of a request or a call names the version, not its text.
 
@@ -459,11 +484,12 @@ The person gets the answer `403` with the type `permission_error` and a text tha
 |---|---|
 | `no-rule` | `no rule lets petrova use /cloud: ask your administrator` |
 | `limit` | `petrova has used the 50 requests a day that rule 1 allows on /cloud; they open again tomorrow …` |
+| `tokens` | `petrova has used the 300000 tokens a day that rule 1 allows on /cloud (301240 so far today, all that the model has read and written); they open again tomorrow …` |
 | `no-tools` | Only for an [assistant of the chat](chat.md#when-a-system-is-missing) that has none of its systems: the person reads a sentence of the chat |
 
-**What counts toward the limit.** Every request counts, with one exception. In the company's chat the assistant with the databases sends the model many requests for one question: those that only bring back the results of tools do not count, up to `chat_steps` for each question ([The limits of a task](chat.md#the-limits-of-a-task)). The gateway believes this of a service with `vouches` at its own address only. With a personal token every request counts, as before.
+**What counts toward `limit`.** Every request counts, with one exception. In the company's chat the assistant with the databases sends the model many requests for one question: those that only bring back the results of tools do not count, up to `chat_steps` for each question ([The limits of a task](chat.md#the-limits-of-a-task)). The gateway believes this of a service with `vouches` at its own address only. With a personal token every request counts, as before.
 
-A refused request is not sent anywhere, but it is recorded. Its first receipt holds what the person tried to send and the host it would have gone to. Its second receipt has the error `refused`. [The manager's page](manager-page.md) shows it as «Отказ» with the rule or the limit, and does not count it among the errors of the person. The log says `a request is refused by the rules`, and the metric `esgate_refused_total` counts it with `why="rule"`, `why="limit"` or `why="no-tools"`.
+A refused request is not sent anywhere, but it is recorded. Its first receipt holds what the person tried to send and the host it would have gone to. Its second receipt has the error `refused`. [The manager's page](manager-page.md) shows it as «Отказ» with the rule or the limit, and does not count it among the errors of the person. The log says `a request is refused by the rules`, and the metric `esgate_refused_total` counts it with `why="rule"`, `why="limit"`, `why="tokens"` or `why="no-tools"`.
 
 ### At a server of a database or a system
 

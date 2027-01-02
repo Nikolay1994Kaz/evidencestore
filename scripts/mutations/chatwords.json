@@ -10,14 +10,14 @@
   {
    "name": "W1 короткие слова и человеку с личным токеном",
    "file": "internal/llmgate/chatwords.go",
-   "old": "\tif w == nil || who.via == \"\" {\n\t\treturn \"\"\n\t}\n\tif note.Refused",
-   "new": "\tif w == nil {\n\t\treturn \"\"\n\t}\n\tif note.Refused"
+   "old": "\tif w == nil || who.via == \"\" {\n\t\treturn \"\"\n\t}\n\tlocal, both",
+   "new": "\tif w == nil {\n\t\treturn \"\"\n\t}\n\tlocal, both"
   },
   {
    "name": "W2 предел и «нет правила» перепутаны",
    "file": "internal/llmgate/chatwords.go",
-   "old": "\tif note.Refused != refusedLimit {",
-   "new": "\tif note.Refused == refusedLimit {"
+   "old": "\tcase refusedLimit:\n\tcase refusedTokens:\n\t\tlocal, both",
+   "new": "\tcase refusedNoRule:\n\tcase refusedTokens:\n\t\tlocal, both"
   },
   {
    "name": "W3 предел своей модели — словами облака",

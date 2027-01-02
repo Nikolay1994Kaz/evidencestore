@@ -92,14 +92,14 @@
   {
    "name": "H15 другой предел облака — как просили",
    "file": "deploy/linux/install-chat.sh",
-   "old": "if any(whom(r) and r.get(\"limit\") == \"%s/day\" % p[\"cloud_limit\"] for r in there):",
+   "old": "if any(whom(r) and {k: r[k] for k in (\"limit\", \"tokens\") if k in r} == cloud_limits(p) for r in there):",
    "new": "if any(whom(r) for r in there):"
   },
   {
    "name": "H16 другая группа облака — как просили",
    "file": "deploy/linux/install-chat.sh",
-   "old": "if any(whom(r) and r.get(\"limit\")",
-   "new": "if any(r.get(\"limit\")"
+   "old": "if any(whom(r) and {k: r[k]",
+   "new": "if any({k: r[k]"
   },
   {
    "name": "H17 правило на все маршруты — не об облаке",
@@ -128,8 +128,8 @@
   {
    "name": "H21 о пределе, которого не дадут, ни слова",
    "file": "deploy/linux/install-chat.sh",
-   "old": "for k in (\"cloud_group\", \"cloud_limit\") if p.get(k) != was.get(k)",
-   "new": "for k in (\"cloud_group\",) if p.get(k) != was.get(k)"
+   "old": "for k in (\"cloud_group\", \"cloud_limit\", \"cloud_tokens\") if",
+   "new": "for k in (\"cloud_group\", \"cloud_tokens\") if"
   },
   {
    "name": "H22 домен не меняется",

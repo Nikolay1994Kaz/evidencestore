@@ -121,6 +121,9 @@ func serve(ctx context.Context, m *me, e env, log *slog.Logger) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(sctx)
+	// Порт свободен, когда кончился Serve. Остановка бывает раньше, чем он начался (poll), и
+	// Shutdown тогда о порте не знает (P-1214).
+	<-errc
 	g.Wait() // вопросы, о конце которых ещё не сказано, — в журнал
 	log.Info("esme stopped")
 	return nil

@@ -43,10 +43,11 @@ function ruleWords(r) {
   // say — слово правила k: знает ли его страница, решает text.
   const say = (k, text) => { if (rest[k] !== undefined && text !== undefined) { delete rest[k]; if (text) out.push(text); } };
   const many = (k, text) => say(k, typeof rest[k] === "number" ? text(num(rest[k])) : undefined);
-  const { service, who, route, window } = r, day = /^(\d+)\/day$/.exec(r.limit || ""), per = window ? " за " + spanText(String(window)) : " за окно";
+  const { service, who, route, window } = r, aDay = (v) => /^(\d+)\/day$/.exec(v || ""), day = aDay(r.limit), tokensDay = aDay(r.tokens), per = window ? " за " + spanText(String(window)) : " за окно";
   for (const k of ["service", "who"]) delete rest[k];
   say("route", route === "*" ? "любая модель" : "маршрут " + route);
   say("limit", day ? "до " + num(+day[1]) + " запросов в день" : undefined);
+  say("tokens", tokensDay ? "до " + num(+tokensDay[1]) + " токенов в день" : undefined);
   say("private", own({ local: "личное — к своей модели", labels: "личное уходит метками" }, r.private));
   say("access", own({ read: "только читает", write: "читает и меняет" }, r.access));
   many("row_limit", (n) => "меняет до " + n + " записей за раз");

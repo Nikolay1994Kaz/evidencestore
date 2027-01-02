@@ -300,8 +300,10 @@ func (w *watcher) chatEvent(data []byte) {
 			if d.Refusal != nil {
 				w.text.add(*d.Refusal)
 			}
+			thought := len(argText(d.Thinking)) + len(argText(d.Reasoning))
+			w.thought += int64(thought)
 			w.spoke = w.spoke || d.Content != nil && *d.Content != "" || d.Refusal != nil && *d.Refusal != "" ||
-				len(d.ToolCalls) > 0 || argText(d.Thinking) != "" || argText(d.Reasoning) != ""
+				len(d.ToolCalls) > 0 || thought > 0
 			for _, tc := range d.ToolCalls {
 				// Имя — в первом куске вызова, аргументы — кусками по номеру
 				// вызова (index).

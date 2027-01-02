@@ -1065,7 +1065,7 @@ func dataURL(v string) (head, payload string, ok bool) {
 // isBase64 — строка целиком из знаков стандартного base64, с «=» только в
 // конце и длиной, какая у base64 бывает. Пробелов и переводов строк в ней
 // нет: столбец чисел по одному в строке — тоже «одни знаки base64».
-func isBase64(v string) bool {
+func isBase64[T string | []byte](v T) bool {
 	n := len(v)
 	pad := 0
 	for pad < 2 && n > 0 && v[n-1] == '=' {

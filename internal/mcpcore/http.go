@@ -95,6 +95,9 @@ type HTTPConfig struct {
 	// котором SQL агента оставил рекомендательный замок, не держит его часами.
 	// 0 — не закрывать.
 	IdleClose time.Duration
+	// MaxOpen — у скольких агентов соединение с системой открыто разом (places.go): у
+	// базы их мало, и нужны они не только агентам. 0 — без предела.
+	MaxOpen int
 	// Core даёт ядро одного агента с адаптером системы: настройки — как у
 	// stdio, агент — agent.
 	Core func(agent string) *Core
@@ -137,6 +140,10 @@ type HTTP struct {
 	// начинаются (P-528).
 	drain     chan struct{}
 	drainOnce sync.Once
+	// places — у кого соединение с системой открыто (Config.MaxOpen); nil — без предела.
+	// crowd — сколько вызовов ждёт места среди них (places.go).
+	places chan struct{}
+	crowd  atomic.Int32
 }
 
 // agentSession — ядро одного агента и его вызовы по одному.
@@ -153,6 +160,7 @@ type agentSession struct {
 	slots chan struct{}
 	core  *Core
 	used  time.Time // конец последнего вызова (под turn)
+	open  bool      // место среди соединений (HTTP.places) — его (под turn)
 	// front — второе ядро агента: отвечает на то, что ни системы, ни памяти
 	// агента не трогает (answeredAtOnce), пока у первого идёт вызов; face — его
 	// очередь.
@@ -188,7 +196,11 @@ func NewHTTP(cfg HTTPConfig) *HTTP {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &HTTP{cfg: cfg, log: log, now: time.Now, sessions: map[string]*agentSession{}, drain: make(chan struct{})}
+	h := &HTTP{cfg: cfg, log: log, now: time.Now, sessions: map[string]*agentSession{}, drain: make(chan struct{})}
+	if cfg.MaxOpen > 0 {
+		h.places = make(chan struct{}, cfg.MaxOpen)
+	}
+	return h
 }
 
 // HeaderMismatch — код ошибки JSON-RPC ревизии 2026-07-28: заголовки HTTP
@@ -320,13 +332,19 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if refused = h.still(r, who); refused != nil {
 			<-s.turn
 			err = errAccess
+		} else if err = h.enter(ctx, s); err != nil {
+			<-s.turn
 		}
 	}
 	switch {
 	case err == nil && atOnce:
 		out = s.greet(ctx, body)
 	case err == nil:
-		out = s.handle(ctx, body, h.now)
+		out = h.handle(ctx, s, body)
+	case errors.Is(err, errCrowd):
+		h.log.Warn("a call found no free connection to the system: the other agents hold them all", who.with("tool", msg.Params.Name, "max_agents", cap(h.places), "peer", r.RemoteAddr)...)
+		answer(http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32000, Message: err.Error()}))
+		return
 	case errors.Is(err, errStopping):
 		why := "the server is shutting down"
 		if stream != nil {
@@ -491,10 +509,10 @@ func (h *HTTP) session(agent string) *agentSession {
 // handle — вызов агента, когда очередь его: очередь освобождается и тогда,
 // когда вызов паникует (P-610), — иначе агент стоял бы до перезапуска
 // сервера. Паника в вызове гасится в ядре (HandleContext); эта — мимо него.
-func (s *agentSession) handle(ctx context.Context, body []byte, now func() time.Time) []byte {
+func (h *HTTP) handle(ctx context.Context, s *agentSession, body []byte) []byte {
 	defer func() {
-		s.used = now()
-		<-s.turn
+		s.used = h.now()
+		h.leave(s)
 	}()
 	return s.core.HandleContext(ctx, body)
 }
@@ -590,21 +608,15 @@ func (h *HTTP) CloseIdle() {
 	if h.cfg.IdleClose <= 0 {
 		return
 	}
-	h.mu.Lock()
-	list := make([]*agentSession, 0, len(h.sessions))
-	for _, s := range h.sessions {
-		list = append(list, s)
-	}
-	h.mu.Unlock()
 	now := h.now()
-	for _, s := range list {
+	for _, s := range h.list() {
 		select {
 		case s.turn <- struct{}{}:
 		default:
 			continue // вызов идёт
 		}
 		if !s.core.Idle() && now.Sub(s.used) >= h.cfg.IdleClose {
-			s.core.Close()
+			h.shut(s)
 		}
 		<-s.turn
 	}
@@ -630,14 +642,10 @@ func (h *HTTP) draining() bool {
 func (h *HTTP) Close() {
 	h.mu.Lock()
 	h.closed = true
-	list := make([]*agentSession, 0, len(h.sessions))
-	for _, s := range h.sessions {
-		list = append(list, s)
-	}
 	h.mu.Unlock()
-	for _, s := range list {
+	for _, s := range h.list() {
 		s.turn <- struct{}{}
-		s.core.Close()
+		h.shut(s)
 		<-s.turn
 	}
 }

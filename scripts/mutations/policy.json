@@ -9,8 +9,8 @@
   {
    "name": "P1 решает последнее подошедшее правило, а не первое",
    "file": "internal/policy/policy.go",
-   "old": "\tfor _, x := range r.own {\n\t\tif r.in(x.Who, p) && (x.Route == All || x.Route == route) {\n\t\t\treturn Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn Decision{}",
-   "new": "\tvar d Decision\n\tfor _, x := range r.own {\n\t\tif r.in(x.Who, p) && (x.Route == All || x.Route == route) {\n\t\t\td = Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn d"
+   "old": "\tfor _, x := range r.own {\n\t\tif r.in(x.Who, p) && (x.Route == All || x.Route == route) {\n\t\t\treturn Decision{Rule: x.N, PerDay: x.PerDay, TokensPerDay: x.TokensPerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn Decision{}",
+   "new": "\tvar d Decision\n\tfor _, x := range r.own {\n\t\tif r.in(x.Who, p) && (x.Route == All || x.Route == route) {\n\t\t\td = Decision{Rule: x.N, PerDay: x.PerDay, TokensPerDay: x.TokensPerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn d"
   },
   {
    "name": "P2 кто — не проверяется",
@@ -27,14 +27,14 @@
   {
    "name": "P4 предел правила не доходит до решения",
    "file": "internal/policy/policy.go",
-   "old": "return Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}",
-   "new": "return Decision{Rule: x.N, PerDay: 0, Private: x.Private == PrivateLocal}"
+   "old": "return Decision{Rule: x.N, PerDay: x.PerDay, TokensPerDay: x.TokensPerDay, Private: x.Private == PrivateLocal}",
+   "new": "return Decision{Rule: x.N, PerDay: 0, TokensPerDay: x.TokensPerDay, Private: x.Private == PrivateLocal}"
   },
   {
    "name": "P5 private правила не доходит до решения",
    "file": "internal/policy/policy.go",
-   "old": "return Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}",
-   "new": "return Decision{Rule: x.N, PerDay: x.PerDay, Private: false}"
+   "old": "return Decision{Rule: x.N, PerDay: x.PerDay, TokensPerDay: x.TokensPerDay, Private: x.Private == PrivateLocal}",
+   "new": "return Decision{Rule: x.N, PerDay: x.PerDay, TokensPerDay: x.TokensPerDay, Private: false}"
   },
   {
    "name": "P6 группа по людям не берёт людей",
@@ -117,14 +117,14 @@
   {
    "name": "P19 предел с ведущим нулём принимается",
    "file": "internal/policy/policy.go",
-   "old": "if !ok || err != nil || v < 1 || v > MaxPerDay || n != strconv.Itoa(v) {",
-   "new": "if !ok || err != nil || v < 1 || v > MaxPerDay {"
+   "old": "v > max || n != strconv.FormatInt(v, 10) {",
+   "new": "v > max {"
   },
   {
    "name": "P20 предел больше MaxPerDay принимается",
    "file": "internal/policy/policy.go",
-   "old": "if !ok || err != nil || v < 1 || v > MaxPerDay || n != strconv.Itoa(v) {",
-   "new": "if !ok || err != nil || v < 1 || n != strconv.Itoa(v) {"
+   "old": "v < min || v > max || n",
+   "new": "v < min || n"
   },
   {
    "name": "P21 private кроме local принимается",

@@ -2417,6 +2417,18 @@
      {
       "matcher": {
        "id": "byName",
+       "options": "tokens"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "исчерпан предел токенов на день"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
        "options": "rule"
       },
       "properties": [

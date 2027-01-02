@@ -65,6 +65,19 @@ func TestDecide(t *testing.T) {
 	if got := every.Decide(Person{Name: "x"}, "/whatever"); got != (Decision{Rule: 1, PerDay: 3}) {
 		t.Errorf("*: %+v", got)
 	}
+	// Предел токенов (п. 173) — рядом с пределом запросов или без него, от тысячи.
+	for limits, want := range map[string]Decision{
+		`"limit": "50/day", "tokens": "300000/day"`: {Rule: 1, PerDay: 50, TokensPerDay: 300000},
+		`"tokens": "1000/day"`:                      {Rule: 1, TokensPerDay: 1000},
+		`"tokens": "10000000000/day"`:               {Rule: 1, TokensPerDay: 10_000_000_000},
+	} {
+		r, err := Parse([]byte(`{"rules": [{"service": "llm", "who": "*", "route": "*", `+limits+`}]}`), "llm", LLM)
+		if err != nil {
+			t.Errorf("%s: %v", limits, err)
+		} else if got := r.Decide(Person{Name: "x"}, "/whatever"); got != want {
+			t.Errorf("%s: %+v; want %+v", limits, got, want)
+		}
+	}
 }
 
 // ⭐ Группы доверенной службы (п. 107): человек в группе правил, если служба
@@ -149,6 +162,10 @@ func TestParseErrors(t *testing.T) {
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "050/day"}`), `limit "050/day"`},
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "50/week"}`), `limit "50/week"`},
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "1000001/day"}`), `limit "1000001/day"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "tokens": "999/day"}`), `rule 1: tokens "999/day": tokens a day, from 1000 to 10000000000: "200000/day"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "tokens": "10000000001/day"}`), `tokens "10000000001/day"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "tokens": "300000"}`), `tokens "300000"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "tokens": "300 000/day"}`), `tokens "300 000/day"`},
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "private": "refuse"}`), `private "refuse": "local" (what is found goes to the local model) or "labels"`},
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": 50}`), "cannot unmarshal number"},
 		{`{"groups": [{"name": "*", "people": ["x"]}], "rules": []}`, `groups[0]: name "*"`},

@@ -3,7 +3,7 @@
   "./internal/llmgate/",
   "./cmd/esgate/"
  ],
- "run": "^Test(Turns|ServerOf|ThePrivateIsAnswered|TheOwnModel|TheCloudBreaks|APlaceAlways|TheGatewayStops|ABusyModel|AClientThatDoesNotRead|NoTurns|TurnSettings|ConfigMaxLocal|CheckNamesTheQueue)",
+ "run": "^Test(Turns|ServerOf|ThePrivateIsAnswered|TheOwnModel|TheCloudBreaks|APlaceAlways|TheGatewayStops|ABusyModel|AClientThatDoesNotRead|EachPieceOfAnAnswer|ATitleGivesWay|NoTurns|TurnSettings|ConfigMaxLocal|CheckNamesTheQueue)",
  "note": "Очередь к своей модели (DECISIONS, п. 171; internal/llmgate/turn.go): кто первый, как чередуются люди, кого вытесняет полная очередь, кто ушёл и не дождался, отказ и его слова, квитанция, предел суток, клиент, который не читает, показатели, настройки и esgate -check. Не покрыто мутациями: ключи установщиков (scripts/linux-check.py, шаг 5b3, office-check.py, windows-check.ps1, windows-office.ps1) и слова в настоящем чате (scripts/chat-live.py, шаг 12а).",
  "mutations": [
   {
@@ -57,14 +57,14 @@
   {
    "name": "Q10 полная очередь никого не отпускает",
    "file": "internal/llmgate/turn.go",
-   "old": "if last := len(q.waiting) - 1; last >= q.room {",
-   "new": "if last := len(q.waiting) - 1; last > 1000 {"
+   "old": "if last := len(q.waiting) - 1; q.room > 0 && last >= q.room {",
+   "new": "if last := len(q.waiting) - 1; q.room > 0 && last > 1000 {"
   },
   {
    "name": "Q11 отказ — тому, кто пришёл последним",
    "file": "internal/llmgate/turn.go",
-   "old": "\tif i >= q.room {",
-   "new": "\tif len(q.waiting) >= q.room || i >= q.room {"
+   "old": "\tif q.room > 0 && i >= q.room ||",
+   "new": "\tif q.room > 0 && (len(q.waiting) >= q.room || i >= q.room) ||"
   },
   {
    "name": "Q12 ушедший числится в очереди",
@@ -75,7 +75,7 @@
   {
    "name": "Q13 место ушедшего пропадает",
    "file": "internal/llmgate/turn.go",
-   "old": "\tq.done(w.comer)\n\treturn end\n}",
+   "old": "\tq.done(w.comer, 0)\n\treturn end\n}",
    "new": "\treturn end\n}"
   },
   {
@@ -105,8 +105,8 @@
   {
    "name": "Q18 место не возвращается",
    "file": "internal/llmgate/turn.go",
-   "old": "return func() { q.done(mine) }, true",
-   "new": "return free, true"
+   "old": "return func() { q.done(mine, time.Since(taken)) }, true",
+   "new": "_ = taken; return free, true"
   },
   {
    "name": "Q19 подсчёт токенов стоит в очереди",
@@ -189,7 +189,7 @@
   {
    "name": "Q32 отказ стоит вопроса из предела суток",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif !ok { // своя модель занята\n\t\tg.counts.undo(took, user, t.route.Path)\n",
+   "old": "\tif !ok { // своя модель занята\n\t\tg.giveBack(ex, took)\n",
    "new": "\tif !ok { // своя модель занята\n"
   },
   {
@@ -253,10 +253,10 @@
    "new": "\tcase cfg.MaxLocal < 0:\n"
   },
   {
-   "name": "Q42 сколько может ждать — не по числу мест",
-   "file": "internal/llmgate/llmgate.go",
-   "old": "cmp.Or(cfg.LocalQueue, LocalQueuePerPlace*cfg.MaxLocal)",
-   "new": "cmp.Or(cfg.LocalQueue, LocalQueuePerPlace)"
+   "name": "Q42 ждут и те, кто не дождётся",
+   "file": "internal/llmgate/turn.go",
+   "old": "return i < q.places || q.held[0]/2+ahead/time.Duration(q.places) <= most",
+   "new": "return true"
   },
   {
    "name": "Q43 маршрут local — мимо очереди",
@@ -305,6 +305,72 @@
    "file": "internal/llmgate/llmgate.go",
    "old": "\tcase cfg.MaxLocal < 0 || cfg.LocalQueue < 0 || cfg.LocalWait < 0:\n",
    "new": "\tcase cfg.LocalQueue < 0 || cfg.LocalWait < 0:\n"
+  },
+  {
+   "name": "Q52 сколько идёт ответ, не узнаётся",
+   "file": "internal/llmgate/turn.go",
+   "old": "*h = (3**h + took) / 4",
+   "new": "*h = *h"
+  },
+  {
+   "name": "Q53 ждущих впереди не считают",
+   "file": "internal/llmgate/turn.go",
+   "old": "\t\tahead += q.held[w.kind()]\n",
+   "new": "\t\t_ = w\n"
+  },
+  {
+   "name": "Q54 заголовок впереди — как вопрос",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tif c.rank == turnService {\n\t\treturn 1\n\t}\n\treturn 0",
+   "new": "\treturn 0"
+  },
+  {
+   "name": "Q55 сколько мест, в счёт не идёт",
+   "file": "internal/llmgate/turn.go",
+   "old": "ahead/time.Duration(q.places) <= most",
+   "new": "ahead <= most"
+  },
+  {
+   "name": "Q56 того, кто отвечает сейчас, не считают",
+   "file": "internal/llmgate/turn.go",
+   "old": "q.held[0]/2+ahead",
+   "new": "ahead"
+  },
+  {
+   "name": "Q57 с долгими ответами очереди нет вовсе",
+   "file": "internal/llmgate/turn.go",
+   "old": "return i < q.places || ",
+   "new": "return "
+  },
+  {
+   "name": "Q58 названная длина очереди не действует",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tif q.room > 0 && i >= q.room ||",
+   "new": "\tif q.room > 1000 && i >= q.room ||"
+  },
+  {
+   "name": "Q59 не дождавшийся меняет среднее",
+   "file": "internal/llmgate/turn.go",
+   "old": "if h := &q.held[who.kind()]; took > 0 {",
+   "new": "if h := &q.held[who.kind()]; took >= 0 {"
+  },
+  {
+   "name": "Q60 заголовок не уступает вопросу",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "grace:      graceAfter,",
+   "new": "grace:      0,"
+  },
+  {
+   "name": "Q61 заголовок ждёт столько же, сколько вопрос",
+   "file": "internal/llmgate/turn.go",
+   "old": "serviceWait = 10 * time.Minute",
+   "new": "serviceWait = time.Minute"
+  },
+  {
+   "name": "Q62 среднее — только последний ответ",
+   "file": "internal/llmgate/turn.go",
+   "old": "*h = (3**h + took) / 4",
+   "new": "*h = took"
   }
  ]
 }

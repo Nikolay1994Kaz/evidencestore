@@ -182,7 +182,7 @@ type Config struct {
 	MaxPerPerson int
 	// MaxLocal — сколько запросов разом шлюз шлёт одной своей модели (turn.go);
 	// остальные ждут своей очереди, личное — первым. 0 — без предела: сколько пришло.
-	// LocalQueue — сколько запросов может ждать; 0 — LocalQueuePerPlace на каждое место.
+	// LocalQueue — сколько запросов может ждать; 0 — все, кто дождётся за LocalWait.
 	// LocalWait — сколько ждать; 0 — DefaultLocalWait. Не дождался или нет места — 503
 	// с Retry-After, без квитанции.
 	MaxLocal, LocalQueue int
@@ -270,10 +270,11 @@ type Gateway struct {
 	slots chan struct{}
 	busy  busyState
 	// turns — очередь к каждой своей модели, по её адресу (turn.go); nil — без предела.
-	// fullTurns — строки журнала о тех, кому места не нашлось; stall — stallAfter.
-	turns     map[string]*turns
-	fullTurns quietLog
-	stall     time.Duration
+	// fullTurns — строки журнала о тех, кому места не нашлось; stall — stallAfter, grace —
+	// graceAfter.
+	turns        map[string]*turns
+	fullTurns    quietLog
+	stall, grace time.Duration
 	// strangers — строки журнала о тех, кого шлюз не знает, turnedAway — о тех, кого
 	// знает и не пускает: чужие своих не прячут (busy.go).
 	strangers, turnedAway quietLog
@@ -392,7 +393,6 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	case cfg.MaxLocal == 0 && (cfg.LocalQueue != 0 || cfg.LocalWait != 0):
 		return nil, errors.New("llmgate: a queue to the office's own model needs its limit of requests: without it nobody waits")
 	case cfg.MaxLocal > 0:
-		cfg.LocalQueue = cmp.Or(cfg.LocalQueue, LocalQueuePerPlace*cfg.MaxLocal)
 		cfg.LocalWait = cmp.Or(cfg.LocalWait, DefaultLocalWait)
 	}
 	switch {
@@ -441,6 +441,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		badGroups:  quietLog{more: "named groups that are not taken"},
 		fullTurns:  quietLog{more: "to the office's own model were refused, for it is busy"},
 		stall:      stallAfter,
+		grace:      graceAfter,
 	}
 	g.chat = chatLanguages[cfg.ChatLanguage]
 	if g.agentWords = g.chat; g.agentWords == nil {
@@ -705,7 +706,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// недоступно, когда этот запрос его всё же пробует.
 	down := ""
 	if allowed && t.route.WhenDown != "" && !ex.local() {
-		full := d.PerDay > 0 && g.counts.full(g.dayOf(ex.start), user, t.route.Path, d.PerDay)
+		full := d.PerDay > 0 && g.counts.full(g.dayOf(ex.start), user, t.route.Path, d.PerDay) ||
+			g.counts.spentAll(g.dayOf(ex.start), user, t.route.Path, d.TokensPerDay)
 		switch to, why := g.firstWay(r.Context(), &t, ex, full); to {
 		case nowhere:
 			g.log.Warn("a request waited for the model API to answer and went nowhere: the client left or the gateway is stopping", "user", user, "route", t.route.Path)
@@ -718,7 +720,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Предел в сутки — у запроса, который уходит к модели маршрута: ушёл к
 	// локальной — в счёт не идёт. Предел кончился, пока запрос ждал своей очереди
 	// пробовать облако, — своя модель ответит, как и всем. Сутки — те, что идут
-	// сейчас: ждать запрос мог и через полночь.
+	// сейчас: ждать запрос мог и через полночь. Токены (tokens.go) — так же.
+	if allowed && pol != nil && !ex.local() && !g.hold(ex, d, pol, body, enc != "") {
+		if allowed = false; down != "" {
+			ex.down = &DownNote{Why: down}
+		} else {
+			pol.Refused = refusedTokens
+		}
+	}
 	var took taken
 	if allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {
 		today := g.dayOf(g.cfg.Now())
@@ -734,6 +743,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				pol.Count, took = n, taken{day: today}
 			case down != "":
 				ex.down = &DownNote{Why: down}
+				ex.spends.settle(ex.spends.dayOf(), 0) // ответит своя модель
 			default:
 				pol.Refused = refusedLimit
 			}
@@ -797,13 +807,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	free, ok := g.turn(w, r, &t, ex, who)
 	if !ok { // своя модель занята
-		g.counts.undo(took, user, t.route.Path)
+		g.giveBack(ex, took)
 		return
 	}
 	defer free()
 	rb.Waited = ex.waited.Milliseconds()
 	if !g.admit(w, ex, rb) {
-		g.counts.undo(took, user, t.route.Path)
+		g.giveBack(ex, took)
 		return
 	}
 	if marks {
@@ -859,6 +869,7 @@ func (g *Gateway) pass(w http.ResponseWriter, r *http.Request, t *target, ex *ex
 	if ex.down != nil {
 		g.clouds.of[t.route.Path].countMoved(ex.down.Reason())
 	}
+	ex.sentBody = send
 	ctx := context.WithValue(context.WithValue(r.Context(), exchangeKey{}, ex), targetKey{}, t)
 	// Исход ложится и тогда, когда передача оборвалась паникой (ReverseProxy
 	// так обрывает соединение клиента, если поток ответа порвался).
@@ -942,6 +953,8 @@ func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestB
 	switch pol.Refused {
 	case refusedLimit:
 		why = whyLimit
+	case refusedTokens:
+		why = whyTokens
 	case refusedNoTools:
 		why = whyNoTools
 	}
@@ -954,7 +967,7 @@ func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestB
 		return
 	}
 	g.log.Warn("a request is refused by the rules", "user", who.name, "via", who.via, "groups", who.groups, "route", ex.route, "why", pol.Refused,
-		"rule", pol.Rule, "limit", pol.Limit, "version", pol.Version[:12], "req", ex.req)
+		"rule", pol.Rule, "limit", pol.Limit, "tokens", pol.Tokens, "tokens_limit", pol.TokensLimit, "version", pol.Version[:12], "req", ex.req)
 	msg := g.chatRefusalByRules(who, t, pol)
 	if msg == "" {
 		msg = refusalText(who, ex.route, pol, g.dayOf(ex.start))
@@ -1526,6 +1539,11 @@ type exchange struct {
 	// session, agent, class — сеанс клиента, его субагент и класс запроса, с его
 	// слов.
 	session, agent, class string
+	// spends — место в счёте токенов суток (tokens.go); nil — запрос не в счёте.
+	// sentBody — каким тело ушло к модели, packed — оно сжато.
+	spends   *spending
+	sentBody []byte
+	packed   bool
 
 	status  int      // статус ответа модели; 0 — ответа не было
 	failure string   // почему ответа не было
@@ -1607,7 +1625,6 @@ func (ex *exchange) record(now time.Time) {
 		rb.ToolUses = w.tools
 		rb.ToolCalls = g.toolCalls(w.calls, values)
 		rb.Stop = w.stop
-		rb.Usage = w.usage.report()
 		rb.Bytes = w.n
 		rb.SHA256 = hex.EncodeToString(w.sum.Sum(nil))
 		rb.Complete = w.complete
@@ -1624,6 +1641,10 @@ func (ex *exchange) record(now time.Time) {
 		if rb.Error == "" {
 			rb.Error = w.errType
 		}
+	}
+	rb.Usage = ex.usage()
+	if total := ex.spends.settle(g.dayOf(now), rb.Usage.total(ex.api)); total > 0 {
+		rb.Spent = &SpentNote{Route: ex.route, Tokens: total}
 	}
 	g.outcome(ex, now, rb)
 	switch { // как в квитанции: один исход, сколько бы раз модель ни спросили
@@ -1820,9 +1841,12 @@ type responseBody struct {
 	ToolCalls []toolCallOut `json:"tool_calls,omitempty"`
 	Stop      string        `json:"stop,omitempty"`
 	Usage     *usageOut     `json:"usage,omitempty"`
-	Bytes     int64         `json:"bytes"`
-	SHA256    string        `json:"sha256,omitempty"`
-	Millis    int64         `json:"ms"`
+	// Spent — сколько токенов вышло у человека за сутки по маршруту вместе с этим ответом
+	// (tokens.go); нет — запрос не в счёте, или модель не отвечала.
+	Spent  *SpentNote `json:"spent,omitempty"`
+	Bytes  int64      `json:"bytes"`
+	SHA256 string     `json:"sha256,omitempty"`
+	Millis int64      `json:"ms"`
 	// First — от запроса до первого куска ответа, мс: слова, размышления или вызова
 	// инструмента. Нет — ответ пришёл не потоком, не разобран или до него не дошло.
 	First    *int64 `json:"first_ms,omitempty"`

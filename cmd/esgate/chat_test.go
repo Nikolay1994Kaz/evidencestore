@@ -106,8 +106,8 @@ func TestOpenWebUIChatEnvExample(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(env["DEFAULT_MODEL_METADATA"]), &meta); err != nil {
 		t.Errorf("DEFAULT_MODEL_METADATA: %v", err)
-	} else if on, named := meta.Capabilities["builtin_tools"]; !named || on || !meta.Capabilities["file_context"] {
-		t.Errorf("DEFAULT_MODEL_METADATA=%s, want builtin_tools off and file_context on", env["DEFAULT_MODEL_METADATA"])
+	} else if on, named := meta.Capabilities["builtin_tools"]; !named || on || !meta.Capabilities["file_context"] || !meta.Capabilities["usage"] {
+		t.Errorf("DEFAULT_MODEL_METADATA=%s, want builtin_tools off, file_context and usage on", env["DEFAULT_MODEL_METADATA"])
 	}
 	var params map[string]string
 	if err := json.Unmarshal([]byte(env["DEFAULT_MODEL_PARAMS"]), &params); err != nil || params["function_calling"] != "legacy" {

@@ -261,14 +261,14 @@
   {
    "name": "V43 база: ответ без квитанции запроса — «в облако»",
    "file": "internal/view/pg.go",
-   "old": "\"local = '' AND request IS NOT NULL AND refused = '' AND error <> \"+lit(refusedError))",
-   "new": "\"local = '' AND refused = '' AND error <> \"+lit(refusedError))"
+   "old": "cloudSQL = `local = '' AND request IS NOT NULL AND refused",
+   "new": "cloudSQL = `local = '' AND refused"
   },
   {
    "name": "V44 база: отбор «к локальной модели» не действует",
    "file": "internal/view/pg.go",
-   "old": "\t\tcase \"local\":\n\t\t\twhere = append(where, \"local <> ''\")",
-   "new": "\t\tcase \"local\":\n\t\t\twhere = append(where, \"true\")"
+   "old": "\t\t\twhere = append(where, localSQL)",
+   "new": "\t\t\twhere = append(where, \"true\")"
   },
   {
    "name": "V45 база: отбор причины не действует",
@@ -279,14 +279,14 @@
   {
    "name": "V46 база: сводка путает облако и локальную модель",
    "file": "internal/view/pg.go",
-   "old": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> '')",
-   "new": "count(*) FILTER (WHERE local <> ''), count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused')"
+   "old": "count(*) FILTER (WHERE %[5]s), count(*) FILTER (WHERE %[6]s),",
+   "new": "count(*) FILTER (WHERE %[6]s), count(*) FILTER (WHERE %[5]s),"
   },
   {
    "name": "V47 база: причины в сводке — по всей таблице, мимо отбора сотрудника и дат",
    "file": "internal/view/pg.go",
-   "old": "WHERE local <> ''%[2]s GROUP BY k",
-   "new": "WHERE local <> '' GROUP BY k"
+   "old": "AS k WHERE %[6]s%[2]s GROUP BY k;",
+   "new": "AS k WHERE %[6]s GROUP BY k;"
   },
   {
    "name": "V48 база: правленый столбец local не замечен — строка «цела»",

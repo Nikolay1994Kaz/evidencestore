@@ -290,14 +290,14 @@ table.record { display:table; font-size:13px; } .record thead { display:table-he
 .repsum { margin:12px 0; padding-left:20px; font-size:15px; } .repsum li { margin:3px 0; } #rep-body .bad { color:var(--bad); } .repsum .ok { color:var(--ok); }
 table.rep { table-layout:auto; margin-bottom:6px; } table.rep th { width:auto; } table.rep tr, table.rep tbody tr:hover { cursor:auto; background:none; } table.rep td { overflow-wrap:anywhere; }
 table.rep small { color:var(--muted); display:block; } table.rep .total td { font-weight:600; border-bottom:none; }
-table.rep .n { width:1%; text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; } table.rep .n:not(:last-child) { padding-right:16px; } #rep-body .repproof { margin-top:16px; }
+table.rep .n { width:1%; text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; } table.rep th { vertical-align:bottom; } table.tight th.n { white-space:normal; min-width:6.5em; } table.rep .n:not(:last-child) { padding-right:16px; } #rep-body .repproof { margin-top:16px; }
 /* На узком экране прочие таблицы складываются в карточки, а у отчёта без заголовков столбцов числа ничего не значат. */
 @media (max-width: 760px) {
   .tabs { flex-wrap:wrap; gap:0 2px; } .tabs button { padding:7px 8px; font-size:13px; }
   .wide { overflow-x:auto; } table.rep { display:table; } table.rep thead { display:table-header-group; } table.rep tbody { display:table-row-group; } table.rep tr { display:table-row; border:none; }
-  table.rep th, table.rep td { display:table-cell; width:auto; padding:6px 4px; border-bottom:1px solid var(--line); overflow-wrap:normal; } table.rep th.n { white-space:normal; } table.rep .n:not(:last-child) { padding-right:8px; }
+  table.rep th, table.rep td { display:table-cell; width:auto; padding:6px 4px; border-bottom:1px solid var(--line); overflow-wrap:normal; } table.rep th.n { white-space:normal; min-width:0; } table.rep .n:not(:last-child) { padding-right:8px; }
 }
 @page { size:A4; margin:11mm 14mm 9mm; }
-@media print { body { background:none; font-size:9pt; line-height:1.2; } header, aside, .tabs, .repbar, #restored { display:none !important; } main { display:block; padding:0; } .list { border:none; padding:0; }
+@media print { body { background:none; font-size:9pt; line-height:1.2; } header, aside, .tabs, .repbar, .screen, #restored { display:none !important; } main { display:block; padding:0; } .list { border:none; padding:0; }
   #rep-body { max-width:none; } #rep-body h3 { margin:6pt 0 1pt; font-size:10.5pt; break-after:avoid; } #rep-body p { margin:2pt 0; } .reptitle { font-size:15pt; } .repsum { margin:5pt 0; font-size:10pt; } .repsum li { margin:1pt 0; }
-  table.rep { margin-bottom:3pt; } table.rep th, table.rep td { padding:.9pt 4pt; } table.rep tr { break-inside:avoid; } .repwho, .repfoot, .repnote { font-size:8.5pt; } .repnote { border:1px solid var(--line); } #rep-body .repproof { margin-top:7pt; } }
+  table.rep { margin-bottom:3pt; } table.rep th, table.rep td { padding:.9pt 4pt; } table.rep th.n { white-space:nowrap; } table.tight th.n { white-space:normal; min-width:6.5em; } table.rep tr { break-inside:avoid; } .repwho, .repfoot, .repnote { font-size:8.5pt; } .repnote { border:1px solid var(--line); } #rep-body .repproof { margin-top:7pt; } }

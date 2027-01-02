@@ -205,7 +205,7 @@ Full text: [Set it up with the installer](approvals.md#set-it-up-with-the-instal
 
 ### The fence of the transaction id
 
-After a crash of one of its processes PostgreSQL may give the id of an unfinished transaction to the next one. A person's change could then be taken for the agent's action. So before it signs the intent, `esmcp` commits a short transaction of its own on a second connection. This costs one more round trip and one flush of the log for each action, and each agent needs two connections instead of one.
+After a crash of one of its processes PostgreSQL may give the id of an unfinished transaction to the next one. A person's change could then be taken for the agent's action. So before it signs the intent, `esmcp` commits a short transaction of its own on a second connection. This costs one more round trip and one flush of the log for each action, and an agent needs two connections instead of one. The server holds 20 at most, whatever the number of agents: [Many agents and the connections of the database](mcp-server.md#many-agents-and-the-connections-of-the-database).
 
 Full text: [The fence of the transaction id](mcp-server.md#the-fence-of-the-transaction-id).
 

@@ -132,6 +132,14 @@ func TestPolicyShow(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "rule 1: group pilots -> /cloud, 20 requests a day each") {
 		t.Errorf("show -file: %d\n%s", code, out)
 	}
+	// Предел токенов (п. 173) — в обеих командах.
+	os.WriteFile(next, []byte(strings.Replace(policyRules, `"50/day"`, `"50/day", "tokens": "300000/day"`, 1)), 0o600)
+	if code, out, _ = policyRun("show", "-config", path, "-file", next); code != 0 || !strings.Contains(out, "rule 1: group pilots -> /cloud, 50 requests a day each, 300000 tokens a day each, private -> the local model") {
+		t.Errorf("show with tokens: %d\n%s", code, out)
+	}
+	if code, out, _ = policyRun("can", "-config", path, "-file", next, "-name", "nikolay"); code != 0 || !strings.Contains(out, "  /cloud: rule 1, 50 requests a day, 300000 tokens a day, what is found private goes to the local model\n") {
+		t.Errorf("can with tokens: %d\n%s", code, out)
+	}
 	// Шлюз с такими правилами не запустился бы — -check отказывает так же.
 	os.WriteFile(rulesPath, []byte(strings.Replace(policyRules, `"/local"`, `"/nowhere"`, 1)), 0o600)
 	if _, _, err := check(cfg, path); err == nil || !strings.Contains(err.Error(), "route /nowhere") {

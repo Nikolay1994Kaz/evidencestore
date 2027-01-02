@@ -314,14 +314,14 @@
   {
    "name": "E52 собственные инструменты чата включены",
    "file": "deploy/linux/install-chat.sh",
-   "old": "dict({\"builtin_tools\": False, \"file_context\": True}",
-   "new": "dict({\"builtin_tools\": True, \"file_context\": True}"
+   "old": "dict({\"builtin_tools\": False, \"file_context\": True, \"usage\"",
+   "new": "dict({\"builtin_tools\": True, \"file_context\": True, \"usage\""
   },
   {
    "name": "E53 документ до помощника не доходит",
    "file": "deploy/linux/install-chat.sh",
-   "old": "dict({\"builtin_tools\": False, \"file_context\": True}",
-   "new": "dict({\"builtin_tools\": False, \"file_context\": False}"
+   "old": "dict({\"builtin_tools\": False, \"file_context\": True, \"usage\"",
+   "new": "dict({\"builtin_tools\": False, \"file_context\": False, \"usage\""
   },
   {
    "name": "E54 помощник без режима Native",

@@ -274,11 +274,14 @@ class Model(Stub):
         calls = [{"index": i, "id": "call_%d_%d" % (len(SEEN), i), "type": "function", "function": {"name": n, "arguments": json.dumps(a, ensure_ascii=False)}}
                  for i, (n, a) in enumerate(r.get("tools") or [])]
         end = "tool_calls" if calls else "stop"
+        # Токены модель называет, как настоящая: в ответе целиком — всегда, в потоке — когда попросили.
+        read_, wrote = len(json.dumps(body["messages"], ensure_ascii=False)) // 4, len(r.get("say") or "") // 4 + 1
+        usage = {"prompt_tokens": read_, "completion_tokens": wrote, "total_tokens": read_ + wrote}
         if not body.get("stream"):
             m = {"role": "assistant", "content": r.get("say") or ""}
             if calls:
                 m["tool_calls"] = calls
-            return self.reply(200, {"id": "c", "object": "chat.completion", "created": 1, "model": body["model"], "choices": [{"index": 0, "message": m, "finish_reason": end}]})
+            return self.reply(200, {"id": "c", "object": "chat.completion", "created": 1, "model": body["model"], "choices": [{"index": 0, "message": m, "finish_reason": end}], "usage": usage})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -288,6 +291,8 @@ class Model(Stub):
             for delta, finish in (*(({"role": "assistant", "content": p}, None) for p in pieces), ({"tool_calls": calls} if calls else {}, None), ({}, end)):
                 self.wfile.write(("data: " + json.dumps({"id": "c", "object": "chat.completion.chunk", "created": 1, "model": body["model"],
                                                          "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}, ensure_ascii=False) + "\n\n").encode())
+            if (body.get("stream_options") or {}).get("include_usage"):
+                self.wfile.write(("data: " + json.dumps({"id": "c", "object": "chat.completion.chunk", "created": 1, "model": body["model"], "choices": [], "usage": usage}) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n")
         except OSError:
             pass
@@ -933,6 +938,51 @@ a.done()
 check(b.again("Привет ещё раз")["text"] == "Просто ответ", "a minute later «Try again» gets the answer")
 code, out = sh(dist + "/install-chat.sh", "--local-requests", "0")
 check(code == 0 and not {"max_local_requests", "local_wait_seconds"} & set(json.loads(read(ETC + "/esgate/gate.json"))), "--local-requests 0 takes the limit off, with the time a request waits", out)
+
+
+# 12б. Токены (п. 173): чат просит модель их назвать, и они есть у каждого ответа, который дошёл до
+# конца, — с метками, с пометкой под ответом, с шагами помощника. Предел на них, «Стоп» и перезапуск.
+def answers(who=None):
+    """Пары «запрос, ответ» чата из квитанций шлюза."""
+    rows = [r for r in lines(VAR + "/esgate/receipts/gate.jsonl") if who in (None, r["who"])]
+    back = {r["req"]: r for r in rows if r["step"] == "response"}
+    return [(q, back[q["req"]]) for q in rows if q["step"] == "request" and q.get("via") and q["req"] in back]
+
+
+whole = [(q, a) for q, a in answers() if a["status"] == 200 and a["complete"] and q.get("stream") and (q.get("client") or {}).get("name") != "Go-http-client"]
+odd = [(q["req"], a.get("usage")) for q, a in whole if not a.get("usage") or a["usage"].get("estimated")]
+check(len(whole) > 60 and not odd and any(a.get("restored") for _, a in whole) and any(a.get("note") for _, a in whole) and any(a.get("tool_calls") for _, a in whole),
+      "the model has counted the tokens of each of the %d answers that came to their end: with labels, with a note under them, and the steps of the assistant" % len(whole), odd[:5])
+t = Talk("serik", model="office-model")
+r = t.send("Привет")
+m = fetch(CHAT + "/api/v1/chats/" + t.chat, t.token)[1]["chat"]["history"]["messages"][t.last]
+check(r["text"] == "Просто ответ" and m["usage"]["output_tokens"] == 4 and m["usage"]["input_tokens"] > 0, "the chat keeps the count of an answer, and shows it to the person", m.get("usage"))
+t = Talk("serik", model="cloud-model")
+t.send("[wait] (6) Думай", wait=0)
+waits(lambda: "[wait]" in json.dumps(SEEN[-1]["body"]))
+t.stop()
+q = waits(lambda: next((x for x in answers("serik") if x[0].get("session") == t.chat), None), 30)
+check(q is not None and q[1]["usage"].get("estimated") and q[1]["usage"]["in"] > 0 and q[1]["spent"]["tokens"] >= q[1]["usage"]["in"], "an answer that the person stopped is estimated, and counts", q)
+Talk("serik", model="cloud-model").send("Перескажи: " + "договор поставки " * 300)
+used = max(a["spent"]["tokens"] for _, a in answers("serik") if (a.get("spent") or {}).get("route") == "/cloud")
+code, out = sh(dist + "/install-chat.sh", "--cloud-tokens", str(used))
+check(code == 0 and 'the cloud for the group "Сотрудники" of the chat, 5 questions and %d tokens a day each' % used in out and
+      json.loads(read(ETC + "/rules.json"))["rules"][0]["tokens"] == "%d/day" % used, "--cloud-tokens writes a limit in tokens beside the limit in questions", out)
+must("systemctl", "restart", "esgate")
+check(waits(lambda: fetch("https://localhost:8443/healthz")[0] == 200) is not None, "the gateway is up")
+n = len(SEEN)
+r = Talk("serik", model="cloud-model").send("Расскажи о погоде")
+q = answers("serik")[-1]
+check(len(SEEN) == n and "Лимит облака на сегодня исчерпан: %s токенов в сутки." % "{:,}".format(used).replace(",", "\u00a0") in (r["error"] + r["text"]) and "Задайте вопрос нашей модели" in (r["error"] + r["text"]) and
+      q[0]["policy"]["refused"] == "tokens" and q[0]["policy"]["tokens"] == used and q[1]["error"] == "refused",
+      "the tokens that were used before the limit was there, and before the gateway was started anew, count: the person reads that the tokens of the day are used up", [r, q])
+check(Talk("serik", model="office-model").send("Привет")["text"] == "Просто ответ", "the office's own model still answers them")
+month = time.strftime("%Y-%m")
+code, rep = fetch("https://localhost:8096/api/report?from=%s-01T00:00:00Z&to=%sT00:00:00Z" % (month, time.strftime("%Y-%m-%d", time.gmtime(time.time() + 86400))), TOKENS["director"])
+mine = next((p for p in rep["spenders"] if p["user"] == "serik"), {}) if code == 200 else {}
+check(code == 200 and rep["tokens"]["cloud"] > 0 and rep["tokens"]["local"] > 0 and mine.get("tokens_cloud") == used == mine.get("tokens_day"), "the report of the month has the same number of tokens for that person", [rep.get("tokens") if code == 200 else rep, mine, used])
+code, out = sh(dist + "/install-chat.sh", "--cloud-tokens", "0")
+check(code == 0 and "tokens" not in json.loads(read(ETC + "/rules.json"))["rules"][0] and "5 questions a day each" in out, "--cloud-tokens 0 takes it off", out)
 
 # 13. Вход учётной записью компании: чат верит подставному входу, как верил бы
 # настоящему, — по сертификату своего УЦ из хранилища машины.

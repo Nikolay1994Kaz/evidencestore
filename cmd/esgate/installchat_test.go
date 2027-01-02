@@ -411,7 +411,7 @@ func TestInstallChatEnvironment(t *testing.T) {
 	if !maps.Equal(got, plain) {
 		t.Errorf("a server of the chat changes other settings:\n%v\n%v", plain, got)
 	}
-	if !strings.Contains(got["DEFAULT_MODEL_METADATA"], `"builtin_tools":false`) || got["DEFAULT_MODEL_PARAMS"] != `{"function_calling":"legacy"}` {
+	if got["DEFAULT_MODEL_METADATA"] != `{"capabilities":{"builtin_tools":false,"file_context":true,"usage":true}}` || got["DEFAULT_MODEL_PARAMS"] != `{"function_calling":"legacy"}` {
 		t.Errorf("ordinary conversations: %s, %s", got["DEFAULT_MODEL_METADATA"], got["DEFAULT_MODEL_PARAMS"])
 	}
 }
@@ -679,7 +679,7 @@ func TestInstallChatAssistant(t *testing.T) {
 	if !reflect.DeepEqual(meta["toolIds"], []any{"server:mcp:pg-shop", "server:mcp:jira"}) {
 		t.Errorf("its tools: %v", meta["toolIds"])
 	}
-	if c := meta["capabilities"].(map[string]any); c["builtin_tools"] != false || c["file_context"] != true {
+	if c := meta["capabilities"].(map[string]any); c["builtin_tools"] != false || c["file_context"] != true || c["usage"] != true {
 		t.Errorf("its features: %v", c)
 	}
 	if g := fmt.Sprint(m["access_grants"]); !strings.Contains(g, "principal_id:*") || !strings.Contains(g, "permission:read") {

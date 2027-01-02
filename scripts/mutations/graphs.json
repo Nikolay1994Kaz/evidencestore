@@ -193,8 +193,8 @@
   {
    "name": "GR31 страница чисел по stdio не отказана",
    "file": "cmd/esmcp/main.go",
-   "old": " || c.IdleClose != nil || c.MetricsListen != \"\" {",
-   "new": " || c.IdleClose != nil {"
+   "old": " || c.MaxConnections != nil || c.MetricsListen != \"\" {",
+   "new": " || c.MaxConnections != nil {"
   },
   {
    "name": "GR32 адрес страницы чисел esmcp не проверен",

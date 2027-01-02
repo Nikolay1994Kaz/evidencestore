@@ -351,6 +351,9 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 		if d.PerDay > 0 {
 			line += fmt.Sprintf(", %d requests a day", d.PerDay)
 		}
+		if d.TokensPerDay > 0 {
+			line += fmt.Sprintf(", %d tokens a day", d.TokensPerDay)
+		}
 		// Личное проверяет и уводит маршрут, а не правило: private в
 		// правиле только требует, чтобы маршрут это умел.
 		switch {

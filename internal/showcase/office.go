@@ -57,17 +57,18 @@ type event struct {
 
 // Office — офис: его файлы в папке dir.
 type Office struct {
-	dir   string
-	en    bool
-	rnd   *mrand.Rand
-	gate  *chain
-	pg    *chain
-	onec  *chain
-	crm   *chain
-	queue []event
-	first time.Time      // с какого дня журнал
-	n     int            // номера запросов
-	sums  map[string]int // «человек|день» → запросов к облаку под пределом: счёт правила
+	dir    string
+	en     bool
+	rnd    *mrand.Rand
+	gate   *chain
+	pg     *chain
+	onec   *chain
+	crm    *chain
+	queue  []event
+	first  time.Time      // с какого дня журнал
+	n      int            // номера запросов
+	sums   map[string]int // «человек|день» → запросов к облаку под пределом: счёт правила
+	tokens map[string]int // «человек|день» → токенов, которые облако прочло и написало
 }
 
 // say — текст на языке офиса.
@@ -81,7 +82,7 @@ func (o *Office) say(t tr) string {
 // Open — офис в папке dir к мигу now, по-русски или по-английски. Журнал до now уже написан,
 // дальше его ведёт Advance. Дни и часы офиса — по поясу now.
 func Open(dir string, now time.Time, english bool) (*Office, error) {
-	o := &Office{dir: dir, en: english, rnd: mrand.New(mrand.NewPCG(2027, 1)), sums: map[string]int{}}
+	o := &Office{dir: dir, en: english, rnd: mrand.New(mrand.NewPCG(2027, 1)), sums: map[string]int{}, tokens: map[string]int{}}
 	for _, c := range []struct {
 		to         **chain
 		file, name string
@@ -282,8 +283,12 @@ func (o *Office) ask(at time.Time, user string, d door, session, question, answe
 		a["checked"] = true
 	}
 	b := m{"req": req, "status": 200, "answer": answer, "stop": "end_turn", "ms": o.between(1800, 14000), "complete": true, "bytes": len(answer) + o.between(300, 2600), "sha256": sum(answer + req)}
-	in := len([]rune(question))/3 + o.between(900, 16000)
-	b["usage"] = m{"in": in, "out": len([]rune(answer))/3 + o.between(30, 400), "cache_read": in * o.between(0, 4)}
+	in, out := len([]rune(question))/3+o.between(900, 16000), len([]rune(answer))/3+o.between(30, 400)
+	cached := in * o.between(0, 4) // у Anthropic — сверх входа, у OpenAI — его часть
+	if d.api != "anthropic" {
+		cached /= 5
+	}
+	b["usage"] = m{"in": in, "out": out, "cache_read": cached}
 	for k, v := range more {
 		if v == nil {
 			delete(a, k)
@@ -291,11 +296,14 @@ func (o *Office) ask(at time.Time, user string, d door, session, question, answe
 			a[k] = v
 		}
 	}
-	// Предел чата в облаке: пятьдесят вопросов в сутки на человека.
+	// Предел чата в облаке: пятьдесят вопросов и полмиллиона токенов в сутки на человека.
+	key := user + at.Format("|20060102")
 	if d == chat && a["policy"] == nil {
-		key := user + at.Format("|20060102")
 		o.sums[key]++
 		a["policy"] = m{"version": rulesVersion, "rule": 1, "count": o.sums[key], "limit": 50}
+	}
+	if p, _ := a["policy"].(m); d == chat && p["limit"] != nil {
+		p["tokens"], p["tokens_limit"] = o.tokens[key], 500000
 	}
 	for k, v := range back {
 		if v == nil {
@@ -303,6 +311,10 @@ func (o *Office) ask(at time.Time, user string, d door, session, question, answe
 		} else {
 			b[k] = v
 		}
+	}
+	if d == chat && b["usage"] != nil && a["private"] == nil {
+		o.tokens[key] += in + out
+		b["spent"] = m{"route": d.route, "tokens": o.tokens[key]}
 	}
 	ms, _ := b["ms"].(int)
 	if b["status"] == 200 { // слова пошли раньше, чем кончились
@@ -395,7 +407,7 @@ func (o *Office) settings(first, last, day time.Time) {
 	person := func(name string, dept tr, access, more string) json.RawMessage {
 		return raw(fmt.Sprintf(`{"access":[%s],"department":%q%s,"name":%q}`, access, o.say(dept), more, name))
 	}
-	cloud := raw(`{"limit":"50/day","private":"labels","route":"/cloud","service":"llm","who":"*"}`)
+	cloud := raw(`{"limit":"50/day","private":"labels","route":"/cloud","service":"llm","tokens":"500000/day","who":"*"}`)
 	rec(on(first, 1, 8, 0), setlog.Rules, setlog.Body{First: true, Now: sum("r0"), Count: 2, Changes: []setlog.Change{{Rule: 1, Now: cloud}, {Rule: 2, Now: rule(1000)}}})
 	rec(on(first, 1, 8, 0).Add(time.Second), setlog.People, setlog.Body{First: true, Now: sum("p0"), Count: 11, Changes: []setlog.Change{{Person: "akhmetova", Now: person("akhmetova", board, `"view","approve","llm"`, `,"sees":["*"]`)},
 		{Person: "petrova", Now: person("petrova", sales, `"view","approve","llm","crm"`, fmt.Sprintf(`,"sees":[%q]`, o.say(sales)))}, {Person: "nightly-report", Now: raw(`{"access":["llm","warehouse"],"name":"nightly-report","owner":"sidorov"}`)}}, More: 8})

@@ -10,6 +10,7 @@ On this page:
 - [The stands](#the-stands)
 - [What the layer costs an agent](#what-the-layer-costs-an-agent)
 - [The gateway under load](#the-gateway-under-load)
+- [The chat under load](#the-chat-under-load)
 - [Private requests on the office's own model](#private-requests-on-the-offices-own-model)
 - [A PostgreSQL cluster under load](#a-postgresql-cluster-under-load)
 - [Recovery after a failure](#recovery-after-a-failure)
@@ -31,6 +32,7 @@ On this page:
 | How long does a change of one row in PostgreSQL take through `esmcp`? | 23 ms, against 0.8 ms without it | office |
 | How many changes a second does one `esmcp` server make? | about 50 on a busy cluster, 77 on a quiet database | cluster, office |
 | How many requests a second does one gateway take? | 233 by itself, 284 in a later run with the collector and the store | gateway |
+| How many people can ask the chat in the same second? | 100 on two cores: everybody got an answer, half of them within 16 s, the last one after 28 s. The model itself needed 6 s | chat |
 | How far behind the database is the collector? | 0.1–0.3 s, at up to 3,000 transactions a second | cluster |
 | How many records a second does the store take in? | 2,687 | log |
 | How long do agents wait when the main database server dies? | about 22 s | cluster |
@@ -40,13 +42,14 @@ One thing stands behind most of these numbers: every [receipt](receipts.md) is f
 
 ## The stands
 
-Most numbers come from five stands; a table names its machine when it is another one. Each stand is one machine, so the load, the services and the databases took the processor and the disk from each other.
+Most numbers come from six stands; a table names its machine when it is another one. Each stand is one machine, so the load, the services and the databases took the processor and the disk from each other.
 
 | Stand | Machine | What ran on it | When, on which code | Scripts |
 |---|---|---|---|---|
 | Office | a laptop, 12 threads, NVMe disk | the agents, all services, the databases; the systems behind the servers answered at once | 23 December 2026, v0.10.0 | not in the repository; [`step.sh`](#measure-on-your-own-machine) of the cluster stand measures the same calls |
 | Cluster | a laptop, 12 threads, 15 GB of memory, NVMe disk | three PostgreSQL nodes, a pooler, an application, up to 50 agents, all services | 23 December 2026, after v0.10.0 | [`experiments/pg-load`](../experiments/pg-load/README.md) (its guide is in Russian) |
 | Gateway | a Linux machine, 2 cores, ext4 | 300 clients, `esgate`, a stand-in for the model API that streams each answer in about 100 ms | 30 November and 1 December 2026, before v0.8.0 | not in the repository |
+| Chat | a virtual machine, 2 cores, 8 GB of memory | Open WebUI 0.14.3, `esgate`, `esmcp`, PostgreSQL 16, up to 100 open pages, stand-ins for the model in the cloud and for the office's own, which send words at the speed of real ones | 2 January 2027, after v0.12.0 | [`scripts/chat-load.py`](../scripts/chat-load.py) |
 | Log | a machine with 12 threads, NVMe disk | the store, a collector and a made-up log of a bank's AI assistant, mutual TLS over localhost | 7 November 2026, v0.4.0 | not in the repository |
 | Local model | a Linux machine with a graphics card of 4 GB | LiteLLM and Ollama with `qwen3:4b-instruct` | 1–21 December 2026 | [`experiments/open-webui`](../experiments/open-webui/README.md) for the chat |
 
@@ -89,6 +92,34 @@ Stand: gateway. 300 clients at once, each with an `esgate` in front of a stand-i
 There were no errors, and every receipt was intact. The store was never more than about a second behind the gateway, and it had every record as soon as the load ended.
 
 The limits `max_requests` (256) and `max_requests_per_person` (16) are in [Settings of the gateway](gateway-settings.md).
+
+## The chat under load
+
+Stand: chat. Everybody has an account, an open page and a question of their own, and all press Enter in the same moment. People do not do that: this is the worst second of a day, not an ordinary one. In each cell: half of the people, and the last one.
+
+| What everybody does at once | 30 people | 60 people | 100 people |
+|---|---|---|---|
+| Sign in with a password and open the page | 16 s, 17 s | 21 s, 25 s | 35 s, 44 s |
+| Ask the cloud: the first word | 2.7 s, 4.1 s | 4.0 s, 13 s | 8.2 s, 23 s |
+| The same: the whole answer. The model needs 5.8 s for it | 8.3 s, 9.0 s | 10 s, 19 s | 16 s, 28 s |
+| Give the [assistant](chat.md#the-databases-in-the-chat) a task: read a row of PostgreSQL, change it, read it again, answer | 15 s, 16 s | 19 s, 25 s | 33 s, 50 s |
+
+Nobody was refused, no question was lost, and every task changed its row.
+
+**What it takes.** A question costs the chat about a quarter of a second of the processor, and the gateway a twentieth. Open WebUI is one process that does everything in turn, on one core: a faster core makes these times shorter, and more cores do not. The chat took 350 MB of memory at 30 people and 510 MB at 100, the gateway 26 to 31 MB.
+
+**What broke first.** Without two settings that `install-chat.sh` and `esmcp` have now, sixty people were too many. The chat waited five seconds for its own database: 17 of 60 could not sign in, and a question or two ended with `database is locked`. And every employee held two connections of PostgreSQL, which gives a hundred to everybody together: none were left, for the company's other programs either, and 15 of 60 tasks did not change their row. Now the chat waits for a minute, and the server takes [20 connections](mcp-server.md#many-agents-and-the-connections-of-the-database) for everybody.
+
+**The office's own model** answers few at once, so here the queue decides. 30 people ask it in the same moment; an answer of 200 words takes the model 5.5 s:
+
+| How many it answers at once | Who keeps the queue | What people get |
+|---|---|---|
+| 4 | the model server | everybody an answer: half of them within 29 s, the last one after 53 s |
+| 4 | the gateway, [`max_local_requests`](gateway-settings.md#the-queue-to-your-own-model) 4 | everybody an answer: within 24 s, after 46 s. The titles and the tags of the chat wait until the questions are through |
+| 1 | the model server | everybody an answer: within 106 s, the last one after 196 s, in front of a page that says nothing |
+| 1 | the gateway, `max_local_requests` 1 | 11 people an answer within a minute. 18 read after 2 to 3 seconds that the model is busy and when to ask again, and one after a minute |
+
+What a real model does under this load depends on its graphics card. It was not measured.
 
 ## Private requests on the office's own model
 
@@ -399,6 +430,12 @@ The cluster stand is in the repository. It needs Linux with Docker (and its `com
    sleep 130 && python3 verify.py
    ```
 
+The stand of the chat sets a whole office up, so it needs a machine that you can throw away, with Linux, `systemd`, Docker and PostgreSQL. Its folder `dist` holds the programs:
+
+```sh
+sudo python3 scripts/chat-load.py dist --people 60
+```
+
 The Go tests have benchmarks of single steps too. This one measures the private check on a text of 1 MiB and on a request with a picture:
 
 ```sh
@@ -410,7 +447,7 @@ On an installed system, read the numbers from `/metrics` of each program: [Monit
 ## What these numbers do not show
 
 - **Servers of their own.** Every stand is one machine. A real network, power loss, production hardware and real traffic were not measured.
-- **The load of an office on real model APIs.** The gateway ran under load only against a stand-in for them.
+- **The load of an office on real model APIs.** The gateway and the chat ran under load only against stand-ins for them.
 - **Windows.** The programs ran on Windows, but nothing was measured under load there.
 - **Large databases.** The database of the cluster stand had 3 GB at most.
 

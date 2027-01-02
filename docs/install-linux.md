@@ -328,7 +328,7 @@ Before the first step the installer checks what it can: the files it names, the 
 | `port` | 443 by default |
 | `embeddings` | A model of Ollama that reads documents, such as `bge-m3` |
 | `cloud_url`, `cloud_key_file`, `cloud_models` | A model in the cloud: its API, the file with the key, the models to show. Without `[model]` the chat has this one alone, and the cloud gets [labels in place of what is private](chat.md#an-office-without-a-model-of-its-own) |
-| `cloud_group`, `cloud_limit` | The group of the chat that may ask it, and the questions a day for each person. Without `[model]` and without `cloud_group` everybody in the chat may |
+| `cloud_group`, `cloud_limit`, `cloud_tokens` | The group of the chat that may ask it, the questions a day for each person, and the [tokens a day](chat.md#how-much-of-the-cloud-a-person-may-use), for which there is no limit without the line. Without `[model]` and without `cloud_group` everybody in the chat may |
 | `words` | The company's words that make a question private, at least 3 letters each, for an office without `[model]` |
 | `databases` | The servers above that [the chat's assistant](chat.md#the-databases-in-the-chat) works with, such as `pg-shop, jira`. It is the whole list: a server that is no longer in it is taken off the chat |
 | `agent_model`, `agent_steps` | The model of that assistant, and how many steps a question may take (30) |

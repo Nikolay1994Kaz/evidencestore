@@ -333,7 +333,8 @@ func (o *Office) tooMany(at time.Time) { o.refusedByRules(at, "kozlov", "limit",
 
 func (o *Office) leftEarly(at time.Time) {
 	t := plain[8]
-	o.ask(at, "akhmetova", t.d, o.session(), o.say(t.q), o.say(t.a)[:40], nil, m{"complete": false, "stop": nil})
+	// Ответ остановили посередине: токенов модель назвать не успела, и это прикидка шлюза.
+	o.ask(at, "akhmetova", t.d, o.session(), o.say(t.q), o.say(t.a)[:40], nil, m{"complete": false, "stop": nil, "usage": m{"in": 2140, "out": 10, "estimated": true}})
 }
 
 // night — ночной агент без человека: сверка остатков.

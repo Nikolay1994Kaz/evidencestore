@@ -15,20 +15,20 @@
   {
    "name": "F2 размышление vLLM и LiteLLM — не начало",
    "file": "internal/llmgate/openai.go",
-   "old": "argText(d.Thinking) != \"\" || ",
-   "new": ""
+   "old": "thought := len(argText(d.Thinking)) + len",
+   "new": "thought := len"
   },
   {
    "name": "F3 размышление Ollama — не начало",
    "file": "internal/llmgate/openai.go",
-   "old": " || argText(d.Reasoning) != \"\"",
-   "new": ""
+   "old": " + len(argText(d.Reasoning))\n",
+   "new": "\n"
   },
   {
    "name": "F4 вызов инструмента — не начало",
    "file": "internal/llmgate/openai.go",
-   "old": "\t\t\t\tlen(d.ToolCalls) > 0 || argText",
-   "new": "\t\t\t\targText"
+   "old": "\t\t\t\tlen(d.ToolCalls) > 0 || thought > 0",
+   "new": "\t\t\t\tthought > 0"
   },
   {
    "name": "F5 отказ словами — не начало",

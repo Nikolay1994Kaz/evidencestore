@@ -95,6 +95,13 @@ const MaxFile = 1 << 20
 // MaxPerDay — предел limit: больше — опечатка, а не предел.
 const MaxPerDay = 1000000
 
+// MinTokensPerDay, MaxTokensPerDay — пределы tokens. Меньше — число запросов, написанное не
+// туда: тысяча токенов кончается на первом же вопросе.
+const (
+	MinTokensPerDay = 1000
+	MaxTokensPerDay = 10_000_000_000
+)
+
 // Пределы правила базы: по умолчанию и наибольшие — больше — опечатка, а не
 // предел.
 const (
@@ -127,6 +134,9 @@ type Rule struct {
 	// Limit — сколько запросов в сутки этот человек может отправить по
 	// маршруту: "50/day". Пусто — без предела.
 	Limit string `json:"limit,omitempty"`
+	// Tokens — сколько токенов в сутки модель может прочитать и написать для этого
+	// человека по маршруту: "200000/day" (DECISIONS, п. 173). Пусто — без предела.
+	Tokens string `json:"tokens,omitempty"`
 	// Private — "local": маршрут обязан проверять личное и уводить
 	// найденное к локальной модели. Пусто — как решает маршрут.
 	Private string `json:"private,omitempty"`
@@ -161,8 +171,10 @@ type Rule struct {
 type Numbered struct {
 	N int
 	Rule
-	PerDay int   // у шлюза: Limit числом; 0 — без предела
-	Grant  Grant // у базы: правило числами, с пределами по умолчанию
+	PerDay int // у шлюза: Limit числом; 0 — без предела
+	// TokensPerDay — у шлюза: Tokens числом; 0 — без предела.
+	TokensPerDay int64
+	Grant        Grant // у базы: правило числами, с пределами по умолчанию
 }
 
 // Rules — проверенная версия файла правил одной службы.
@@ -197,6 +209,8 @@ type Decision struct {
 	Rule int
 	// PerDay — предел в сутки этого правила; 0 — без предела.
 	PerDay int
+	// TokensPerDay — предел токенов в сутки; 0 — без предела.
+	TokensPerDay int64
 	// Private — правило требует проверки личного.
 	Private bool
 }
@@ -263,7 +277,7 @@ func (r *Rules) Decide(p Person, route string) Decision {
 	}
 	for _, x := range r.own {
 		if r.in(x.Who, p) && (x.Route == All || x.Route == route) {
-			return Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}
+			return Decision{Rule: x.N, PerDay: x.PerDay, TokensPerDay: x.TokensPerDay, Private: x.Private == PrivateLocal}
 		}
 	}
 	return Decision{}
@@ -463,6 +477,7 @@ func (r *Rules) addRule(n int, raw json.RawMessage) error {
 		Who     string `json:"who"`
 		Route   string `json:"route"`
 		Limit   string `json:"limit"`
+		Tokens  string `json:"tokens"`
 		Private string `json:"private"`
 	}
 	if err := dec.Decode(&x); err != nil {
@@ -471,14 +486,18 @@ func (r *Rules) addRule(n int, raw json.RawMessage) error {
 	if x.Route != All && !validRoute(x.Route) {
 		return fmt.Errorf("route %q: a route of the gateway (/local: a slash and 1 to 64 lowercase letters, digits and . _ -) or %q", x.Route, All)
 	}
-	perDay, err := perDay(x.Limit)
+	perDay, err := aDay(x.Limit, 1, MaxPerDay)
 	if err != nil {
-		return err
+		return fmt.Errorf("limit %q: requests a day, from 1 to %d: \"50/day\"", x.Limit, MaxPerDay)
+	}
+	tokens, err := aDay(x.Tokens, MinTokensPerDay, MaxTokensPerDay)
+	if err != nil {
+		return fmt.Errorf("tokens %q: tokens a day, from %d to %d: \"200000/day\"", x.Tokens, MinTokensPerDay, int64(MaxTokensPerDay))
 	}
 	if x.Private != "" && x.Private != PrivateLocal && x.Private != PrivateLabels {
 		return fmt.Errorf("private %q: %q (what is found goes to the local model) or %q (labels stand for it in the cloud)", x.Private, PrivateLocal, PrivateLabels)
 	}
-	r.own = append(r.own, Numbered{N: n, Rule: Rule{Service: x.Service, Who: x.Who, Route: x.Route, Limit: x.Limit, Private: x.Private}, PerDay: perDay})
+	r.own = append(r.own, Numbered{N: n, Rule: Rule{Service: x.Service, Who: x.Who, Route: x.Route, Limit: x.Limit, Tokens: x.Tokens, Private: x.Private}, PerDay: int(perDay), TokensPerDay: tokens})
 	return nil
 }
 
@@ -638,18 +657,21 @@ func (r *Rules) known(name string) bool {
 	return ok
 }
 
-// perDay — limit числом: "50/day" → 50; "" → 0.
-func perDay(s string) (int, error) {
+// aDay — предел в сутки числом: "50/day" → 50; "" → 0. Не от min до max или написано иначе —
+// ошибка.
+func aDay(s string, min, max int64) (int64, error) {
 	if s == "" {
 		return 0, nil
 	}
 	n, ok := strings.CutSuffix(s, "/day")
-	v, err := strconv.Atoi(n)
-	if !ok || err != nil || v < 1 || v > MaxPerDay || n != strconv.Itoa(v) {
-		return 0, fmt.Errorf("limit %q: requests a day, from 1 to %d: \"50/day\"", s, MaxPerDay)
+	v, err := strconv.ParseInt(n, 10, 64)
+	if !ok || err != nil || v < min || v > max || n != strconv.FormatInt(v, 10) {
+		return 0, errADay
 	}
 	return v, nil
 }
+
+var errADay = errors.New("not a number a day")
 
 // validGroup — имя группы: 1–64 знака из латиницы, цифр и . _ -.
 func validGroup(s string) bool { return s != All && users.ValidService(s) }

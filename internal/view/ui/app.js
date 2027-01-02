@@ -104,8 +104,9 @@ const routeOf = (e) => (e.error === "refused" || e.withheld || (e.policy && e.po
 function ruleText(d) {
   const p = d.policy;
   if (!p || !p.rule) return "";
-  if (p.uncounted) return "правило " + p.rule + ", шаг задания: в счёт " + p.limit + " за сутки не идёт";
-  return "правило " + p.rule + (p.limit ? (p.count ? ", " + p.count + "-й из " + p.limit + " за сутки" : ", предел " + p.limit + " в сутки") : "");
+  const spent = p.tokens_limit ? "; токенов за сутки было " + num(p.tokens || 0) + " из " + num(p.tokens_limit) : "";
+  if (p.uncounted) return "правило " + p.rule + ", шаг задания: в счёт " + p.limit + " за сутки не идёт" + spent;
+  return "правило " + p.rule + (p.limit ? (p.count ? ", " + p.count + "-й из " + p.limit + " за сутки" : ", предел " + p.limit + " в сутки") : "") + spent;
 }
 // refusalText — почему шлюз не пустил запрос: правила или личное, которому некуда идти
 // (п. 163).
@@ -114,6 +115,7 @@ function refusalText(d) {
   const p = d.policy || {};
   const where = d.gate_route ? " на маршруте " + d.gate_route : "";
   if (p.refused === "limit") return "Шлюз не отправил запрос: " + d.user + " уже отправил за сутки столько запросов" + where + ", сколько позволяет правило " + p.rule + " (" + p.limit + "). Счёт начнётся заново в полночь по часам шлюза.";
+  if (p.refused === "tokens") return "Шлюз не отправил запрос: модель уже прочла и написала для " + d.user + " за сутки " + num(p.tokens) + " токенов" + where + ", а правило " + p.rule + " позволяет " + num(p.tokens_limit) + ". Счёт начнётся заново в полночь по часам шлюза.";
   if (p.refused === "no-rule") return "Шлюз не отправил запрос: ни одно правило не позволяет " + d.user + where + ".";
   if (p.refused === "no-tools") return "Шлюз не отправил вопрос: чат не подключил помощнику ни одной из его систем, и модель ответила бы по памяти. " + d.user + " видит в чате, почему: систему ему не открыли или до неё нет связи.";
   return "Шлюз не отправил запрос: его не пропустили правила.";
@@ -1201,7 +1203,7 @@ async function showDetail(req) {
   kv("Правила шлюза", d.policy ? (ruleText(d) || "ни одно правило не подошло") + " · версия " + d.policy.version.slice(0, 12) : "");
   kv("Модель", modelOf(d)); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
-  kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
+  kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? (d.tokens_estimated ? "≈ " : "") + num(d.tokens_in) + " / " + num(d.tokens_out) + (d.tokens_estimated ? " (прикидка по длине текста: модель их не назвала)" : "") : d.tokens_unknown ? "неизвестно: модель их не назвала" : "");
   kv("Токенов через кэш модели", d.tokens_cache ? num(d.tokens_cache) + (d.api === "anthropic" ? " (сверх входа)" : " (в счёте входа)") : "");
   kv("Ждал очереди к локальной модели, мс", d.waited_ms); kv("Ответ начался через, мс", d.first_ms); kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
   kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
@@ -1260,7 +1262,7 @@ const mayHaveLeft = (e) => e.error === "upstream-broke-off";
 const foundText = (d) => finds(d).map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ");
 
 // NOT_LET — почему шлюз не пропустил запрос, коротко.
-const NOT_LET = { limit: "предел в сутки", "no-tools": "у помощника нет его систем" };
+const NOT_LET = { limit: "предел в сутки", tokens: "предел токенов в сутки", "no-tools": "у помощника нет его систем" };
 
 // gateNote — что шлюз сделал с запросом, коротко: подпись под «шлюз».
 function gateNote(d) {

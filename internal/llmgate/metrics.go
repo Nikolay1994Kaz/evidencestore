@@ -33,6 +33,7 @@ const (
 	whyReceipt = "receipt"  // квитанция запроса не легла: запрос не передан
 	whyRule    = "rule"     // ни одно правило не пускает человека на маршрут
 	whyLimit   = "limit"    // предел правила в сутки исчерпан
+	whyTokens  = "tokens"   // предел токенов в сутки исчерпан (tokens.go)
 	whyNoTools = "no-tools" // помощник чата остался без инструментов своих баз
 	whyPrivate = "private"  // личное, которое метками не закрыть, а своей модели нет (labels.go)
 	// whyLocalBusy — своя модель занята, и очередь к ней полна или не дошла (turn.go).
@@ -147,7 +148,7 @@ func timed(m map[[2]string]*metrics.Buckets, k [2]string, d time.Duration) {
 // refusals — все причины отказа, tokenKinds — все виды токенов, usualStatuses —
 // чем обычно отвечают API моделей: эти ряды есть и нулём (metrics.WithZeros).
 var (
-	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit, whyNoTools, whyPrivate, whyLocalBusy}
+	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit, whyTokens, whyNoTools, whyPrivate, whyLocalBusy}
 	tokenKinds    = []string{"in", "cache", "out"}
 	usualStatuses = []string{"200", "400", "401", "403", "404", "413", "429", "500", "502", "503", "504", "529"}
 )
@@ -233,7 +234,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 	fams := append([]metrics.Family{
 		metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1),
 		{Name: "esgate_requests_total", Help: "requests to the models forwarded after their request receipt, by route and where they went (cloud or local)", Type: metrics.Counter, Samples: fwd},
-		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written), rule (no rule of the rules file lets the person use the route), limit (the person has used the requests a day their rule allows), no-tools (the chat's assistant has lost all its systems), private (what no label can stand for, on a route without a local model), local-busy (the office's own model is busy, over max_local_requests, and the request found no place in the queue or did not wait for its turn); a refusal by rule, limit, no-tools or private has its receipts", Type: metrics.Counter, Samples: refused},
+		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written), rule (no rule of the rules file lets the person use the route), limit (the person has used the requests a day their rule allows), tokens (the tokens a day it allows), no-tools (the chat's assistant has lost all its systems), private (what no label can stand for, on a route without a local model), local-busy (the office's own model is busy, over max_local_requests, and the request found no place in the queue or did not wait for its turn); a refusal by rule, limit, tokens, no-tools or private has its receipts", Type: metrics.Counter, Samples: refused},
 		{Name: "esgate_requests_vouched_total", Help: "requests forwarded for people a service named (Open WebUI), by via: the service; they are in esgate_requests_total too", Type: metrics.Counter, Samples: vouched},
 		{Name: "esgate_private_to_cloud_total", Help: "requests that went to a cloud model with something private in them, by kind (iin, card, phone...): through a route without a local model, past the gateway (telemetry) or from the browser; one whose connection broke off before an answer may have got there and counts too; a request with two kinds is counted in both", Type: metrics.Counter, Samples: exposed},
 		metrics.One("esgate_private_to_cloud_requests_total", "requests that went to a cloud model with something private in them, or may have gone (the connection broke off before an answer), each counted once", metrics.Counter, float64(leaked)),
@@ -242,7 +243,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 		{Name: "esgate_answers_total", Help: "answers of the models, by route, where the request went (cloud or local) and the HTTP status; a model that gave no answer is in esgate_upstream_failures_total", Type: metrics.Counter, Samples: answers},
 		{Name: "esgate_answer_seconds", Help: "how long an answer without an error took, from the moment the request reached the gateway to the last piece of the answer, by route and where the request went; none for telemetry: it tells of a whole turn of an agent", Type: metrics.Histogram, Samples: took},
 		{Name: "esgate_first_token_seconds", Help: "how long it took until the first piece of such an answer came (a word, a thought or a call of a tool), from the moment the request reached the gateway, by route and where the request went; only answers that come as a stream", Type: metrics.Histogram, Samples: first},
-		{Name: "esgate_tokens_total", Help: "tokens the models counted, by route, where the request went and kind: in (read anew), cache (read from the model's cache or written to it), out (written); in and cache together are all the model read", Type: metrics.Counter, Samples: tokens},
+		{Name: "esgate_tokens_total", Help: "tokens of the answers, as the models counted them (an answer the model gave no count for is estimated from its text), by route, where the request went and kind: in (read anew), cache (read from the model's cache or written to it), out (written); in and cache together are all the model read", Type: metrics.Counter, Samples: tokens},
 		{Name: "esgate_receipts_unwritten_total", Help: "receipts that could not be written, by step: a request so refused, a response kept in memory or lost", Type: metrics.Counter, Samples: unwritten},
 		{Name: "esgate_settings_changes_total", Help: "changes of the users file and of the rules file that the gateway has recorded in its receipts, by what: people or rules; the first look at a file counts too", Type: metrics.Counter, Samples: changed},
 		metrics.One("esgate_response_receipts_owed", "response receipts held in memory until the receipts file takes them", metrics.Gauge, float64(owed)),

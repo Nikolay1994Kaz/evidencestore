@@ -84,7 +84,7 @@ func called(t *testing.T, q *turns, at *comer, line []*inLine, n int) string {
 	t.Helper()
 	var out []string
 	for range n {
-		q.done(*at)
+		q.done(*at, 0)
 		eventually(t, "the next one is called", func() bool {
 			for _, p := range line {
 				select {
@@ -130,6 +130,94 @@ func TestTurnsGoToThePrivateFirstAndToEachPersonInTurn(t *testing.T) {
 	}
 }
 
+// ⭐ Сколько может ждать, шлюз считает сам: модель отвечает по пять секунд — за минуту
+// дождутся одиннадцать, по сорок — один. Остальные узнают об этом сразу, а не через
+// минуту. Служебные запросы короче вопросов, и ждут их дольше.
+func TestTurnsOfThoseWhoWillGetOne(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		places, warmup int
+		took           time.Duration
+		rank           turnRank
+		most           time.Duration
+		want           int
+	}{
+		{"before the first answer, as with fifteen seconds", 1, 0, 0, turnQuestion, time.Minute, 4},
+		{"five seconds", 1, 100, 5 * time.Second, turnQuestion, time.Minute, 12},
+		{"five seconds, four at once", 4, 100, 5 * time.Second, turnQuestion, time.Minute, 47},
+		{"forty seconds", 1, 100, 40 * time.Second, turnQuestion, time.Minute, 2},
+		{"five minutes: one for each place all the same", 2, 100, 5 * time.Minute, turnQuestion, time.Minute, 2},
+		{"titles of a second each", 1, 100, time.Second, turnService, serviceWait, 593},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			q := newTurns(c.places, 0)
+			for range c.warmup {
+				q.join(comer{"before", c.rank}, 0)
+				q.done(comer{"before", c.rank}, c.took)
+			}
+			for i := range c.places {
+				q.join(comer{fmt.Sprint("busy", i), turnQuestion}, 0)
+			}
+			n := 0
+			for ; n < 1000; n++ {
+				if w, end := q.join(comer{fmt.Sprint("p", n), c.rank}, c.most); w == nil {
+					if end != turnFull {
+						t.Fatalf("number %d: %v", n, end)
+					}
+					break
+				}
+			}
+			if n != c.want {
+				t.Errorf("%d wait, want %d; an answer takes %v", n, c.want, q.held)
+			}
+		})
+	}
+	// Личный вопрос встаёт первым, сколько бы вопросов ни ждало; ждать же за всеми он не
+	// обещал никому, и никого из них не выгоняет.
+	q := newTurns(1, 0)
+	q.join(someone, time.Hour)
+	for i := range 4 {
+		q.join(comer{fmt.Sprint("p", i), turnQuestion}, time.Minute)
+	}
+	if w, end := q.join(comer{"late", turnQuestion}, time.Minute); w != nil || end != turnFull {
+		t.Errorf("the fifth question: %v", end)
+	}
+	if w, _ := q.join(comer{"ivan", turnPrivate}, time.Minute); w == nil || q.waiting[0] != w || len(q.waiting) != 5 {
+		t.Errorf("a private question: %v, %d wait", w, len(q.waiting))
+	}
+}
+
+// Сколько длится ответ, шлюз помнит по последним, а не по первым: модель заменили — и
+// очередь стала другой. Но и не по одному: короткий ответ среди долгих счёта не меняет. Кто места
+// не занимал, не в счёте.
+func TestTurnsLearnHowLongAnAnswerTakes(t *testing.T) {
+	q := newTurns(1, 0)
+	for range 20 {
+		q.join(someone, 0)
+		q.done(someone, 40*time.Second)
+	}
+	if q.held[0].Round(time.Second) != 40*time.Second || q.held[1] != firstHeld[1] {
+		t.Errorf("after twenty answers of 40 s: %v", q.held)
+	}
+	q.join(someone, 0)
+	if q.done(someone, time.Second); q.held[0].Round(time.Second) != 30*time.Second {
+		t.Errorf("after one short answer: %v", q.held)
+	}
+	for range 20 {
+		q.join(someone, 0)
+		q.done(someone, 2*time.Second)
+		q.join(comer{"title", turnService}, 0)
+		q.done(comer{"title", turnService}, time.Second)
+	}
+	for range 20 {
+		q.join(someone, 0)
+		q.done(someone, 0)
+	}
+	if q.held[0].Round(time.Second) != 2*time.Second || q.held[1].Round(time.Second) != time.Second {
+		t.Errorf("after twenty of 2 s: %v", q.held)
+	}
+}
+
 // На какой ступени запрос: у служебных запросов чата — по тому, ждёт ли человек их ответа.
 // Запрос к поиску и выбор инструмента идут раньше самого ответа, и он их ждёт.
 func TestTurnsOfEachKindOfRequest(t *testing.T) {
@@ -156,7 +244,7 @@ func TestTurnsOfEachKindOfRequest(t *testing.T) {
 // человек со своими пятью чередуется с ним, а не идёт весь вперёд.
 func TestTurnsDoNotMakeUpForThePast(t *testing.T) {
 	q, at := newTurns(1, 100), someone
-	q.join(at)
+	q.join(at, time.Hour)
 	old := lineUp(t, q, "agent1:q", "agent2:q", "agent3:q", "agent4:q", "agent5:q", "agent6:q", "agent7:q", "agent8:q")
 	if got := called(t, q, &at, old, 5); got != "agent1 agent2 agent3 agent4 agent5" {
 		t.Fatal(got)
@@ -174,9 +262,9 @@ func TestTurnsDoNotMakeUpForThePast(t *testing.T) {
 // последний, узнаёт сразу.
 func TestTurnsPushOutTheLast(t *testing.T) {
 	q, at := newTurns(1, 3), someone
-	q.join(at)
+	q.join(at, time.Hour)
 	line := lineUp(t, q, "title:s", "agent1:q", "agent2:q")
-	if w, end := q.join(comer{"tags", turnService}); w != nil || end != turnFull {
+	if w, end := q.join(comer{"tags", turnService}, time.Hour); w != nil || end != turnFull {
 		t.Fatalf("the queue is full, and a title of somebody else got a place: %v", end)
 	}
 	line = append(line, lineUp(t, q, "ivan:p")...)
@@ -196,7 +284,7 @@ func TestTurnsPushOutTheLast(t *testing.T) {
 // если его позвали тем же мигом, место не пропадает.
 func TestTurnsOfThoseWhoLeave(t *testing.T) {
 	q := newTurns(1, 10)
-	q.join(someone)
+	q.join(someone, time.Hour)
 	patient, done := context.WithTimeout(t.Context(), 10*time.Second)
 	defer done()
 	if end := q.wait(patient, t.Context(), comer{"late", turnQuestion}, time.Millisecond); end != turnLate {
@@ -222,18 +310,18 @@ func TestTurnsOfThoseWhoLeave(t *testing.T) {
 			want turnEnd
 		}{{gone, 10 * time.Second, turnGone}, {patient, 0, turnMine}} {
 			q := newTurns(1, 1)
-			q.join(someone)
-			w, _ := q.join(comer{"second", turnQuestion})
-			q.done(someone) // место — его
+			q.join(someone, time.Hour)
+			w, _ := q.join(comer{"second", turnQuestion}, time.Hour)
+			q.done(someone, 0) // место — его
 			time.Sleep(10 * time.Microsecond)
 			end := q.await(c.ctx, t.Context(), w, c.most)
 			if busy, _ := q.load(); end != turnMine && end != c.want || (end == turnMine) != (busy == 1) || len(q.has) != busy {
 				t.Fatalf("called at the moment of %v: %v, %d at the model, %v", c.want, end, busy, q.has)
 			}
 			q = newTurns(1, 1)
-			q.join(someone)
-			w, _ = q.join(comer{"second", turnQuestion})
-			q.join(comer{"third", turnPrivate})
+			q.join(someone, time.Hour)
+			w, _ = q.join(comer{"second", turnQuestion}, time.Hour)
+			q.join(comer{"third", turnPrivate}, time.Hour)
 			if end := q.await(c.ctx, t.Context(), w, c.most); end != turnFull {
 				t.Fatalf("pushed out at the moment of %v: %v", c.want, end)
 			}
@@ -271,7 +359,7 @@ func TestTurnsNeverLoseAPlace(t *testing.T) {
 				mu.Lock()
 				at--
 				mu.Unlock()
-				q.done(who)
+				q.done(who, 0)
 			}
 		})
 	}
@@ -320,6 +408,45 @@ func TestServerOfEachRoute(t *testing.T) {
 	}
 }
 
+// ⭐ Чат просит заголовок вместе с первым вопросом и чуть раньше него. Свободная модель
+// отвечает сначала на вопрос.
+func TestATitleGivesWayToTheQuestion(t *testing.T) {
+	b := newTurnBench(t, 1, 0, time.Minute)
+	b.g.grace = 300 * time.Millisecond
+	title := b.ask("vera", "/own", "заголовок", "title_generation")
+	time.Sleep(50 * time.Millisecond)
+	question := b.ask("vera", "/own", "вопрос", "")
+	if got := b.next(); !strings.Contains(got, "вопрос") {
+		t.Errorf("the model got first: %s", got)
+	}
+	b.lined(1)
+	b.let()
+	if got := b.next(); !strings.Contains(got, "заголовок") {
+		t.Errorf("and then: %s", got)
+	}
+	b.let()
+	for _, r := range []<-chan reply{title, question} {
+		if r := <-r; r.code != http.StatusOK {
+			t.Errorf("%+v", r)
+		}
+	}
+	// Одному заголовку ждать, кроме вежливости, нечего, а ушедший клиент её не дожидается.
+	alone := b.ask("vera", "/own", "заголовок", "title_generation")
+	b.next()
+	b.let()
+	if r := <-alone; r.code != http.StatusOK {
+		t.Errorf("a title alone: %+v", r)
+	}
+	b.g.grace = time.Hour
+	ctx, leave := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, leave)
+	start := time.Now()
+	b.g.giveWay(ctx)
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("the client left, and its title gave way for %v more", d)
+	}
+}
+
 // turnBench — downBench с очередью: своя модель держит каждый запрос, пока тест не
 // отпустит (free), и говорит, чей пришёл (came).
 type turnBench struct {
@@ -336,6 +463,10 @@ func newTurnBench(t *testing.T, limit, queue int, wait time.Duration, opts ...fu
 		c.MaxLocal, c.LocalQueue, c.LocalWait = limit, queue, wait
 		c.ChatLanguage = "ru"
 	}}, opts...)...)
+	if b.g.grace != graceAfter {
+		t.Fatalf("a title gives way for %v, want %v", b.g.grace, graceAfter)
+	}
+	b.g.grace = 0
 	b.own.behave(func(w http.ResponseWriter, r *http.Request) {
 		_, body := b.own.seen()
 		b.came <- body
@@ -855,6 +986,50 @@ func TestAClientThatDoesNotReadGivesItsPlaceUp(t *testing.T) {
 	}
 }
 
+// timedWriter помнит, был ли у записи и у отправки срок.
+type timedWriter struct {
+	*httptest.ResponseRecorder
+	until time.Time
+	did   []string
+}
+
+func (w *timedWriter) SetWriteDeadline(t time.Time) error { w.until = t; return nil }
+
+func (w *timedWriter) saw(what string) {
+	if left := time.Until(w.until); left <= 0 || left > time.Minute {
+		what += " without a limit"
+	}
+	w.did = append(w.did, what)
+}
+
+func (w *timedWriter) Write(p []byte) (int, error) {
+	w.saw("write " + string(p))
+	return len(p), nil
+}
+
+func (w *timedWriter) FlushError() error { w.saw("flush"); return nil }
+
+// ⭐ Срок — и у записи, и у отправки: короткие слова копятся в буфере, и клиент, который их не берёт,
+// держит не запись, а отправку. Между ними срока нет.
+func TestEachPieceOfAnAnswerHasItsTime(t *testing.T) {
+	w := &timedWriter{ResponseRecorder: httptest.NewRecorder()}
+	to := &taking{w, http.NewResponseController(w), time.Minute}
+	for _, word := range []string{"раз", "два"} {
+		if n, err := io.WriteString(to, word); n != len(word) || err != nil {
+			t.Errorf("%d, %v", n, err)
+		}
+		if !w.until.IsZero() {
+			t.Error("the limit goes on while the model is silent")
+		}
+		if err := http.NewResponseController(to).Flush(); err != nil || !w.until.IsZero() {
+			t.Errorf("after the flush: %v, limit %v", err, w.until)
+		}
+	}
+	if got := strings.Join(w.did, ", "); got != "write раз, flush, write два, flush" {
+		t.Error(got)
+	}
+}
+
 // narrow — соединения с малым запасом у системы: клиент, который не читает, виден не через
 // мегабайты.
 type narrow struct{ net.Listener }
@@ -905,7 +1080,7 @@ func TestNoTurnsWithoutALimit(t *testing.T) {
 
 func TestTurnSettings(t *testing.T) {
 	b := newTurnBench(t, 3, 0, 0)
-	if q := b.g.turns[serverOf(b.g.cfg.Routes[0].Private)]; q.places != 3 || q.room != 12 || b.g.cfg.LocalWait != time.Minute || len(b.g.turns) != 1 {
+	if q := b.g.turns[serverOf(b.g.cfg.Routes[0].Private)]; q.places != 3 || q.room != 0 || b.g.cfg.LocalWait != time.Minute || len(b.g.turns) != 1 {
 		t.Errorf("the defaults: %+v, wait %v, %d queues", q, b.g.cfg.LocalWait, len(b.g.turns))
 	}
 	if b.g.stall != time.Minute {

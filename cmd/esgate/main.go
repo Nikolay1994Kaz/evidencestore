@@ -146,8 +146,8 @@ type Config struct {
 	MaxRequestsPerPerson int `json:"max_requests_per_person"`
 	// MaxLocalRequests — сколько запросов разом шлюз шлёт одной своей модели;
 	// остальные ждут своей очереди, личное — первым (llmgate, turn.go; DECISIONS,
-	// п. 171). Нет — без предела. Сколько их может ждать — MaxLocalQueue (по умолчанию
-	// по четыре на место), сколько секунд — LocalWaitSeconds (60).
+	// п. 171). Нет — без предела. Сколько секунд ждать — LocalWaitSeconds (60), сколько
+	// их может ждать — MaxLocalQueue (по умолчанию — все, кто дождётся; п. 172).
 	MaxLocalRequests int `json:"max_local_requests"`
 	MaxLocalQueue    int `json:"max_local_queue"`
 	LocalWaitSeconds int `json:"local_wait_seconds"`
@@ -426,7 +426,6 @@ func checkLocal(c *Config) (errs []error) {
 	case c.MaxLocalRequests == 0 && (c.MaxLocalQueue != 0 || c.LocalWaitSeconds != 0):
 		errs = append(errs, errors.New("max_local_queue and local_wait_seconds need max_local_requests: without a limit no request waits for the office's own model"))
 	case c.MaxLocalRequests > 0:
-		c.MaxLocalQueue = cmp.Or(c.MaxLocalQueue, llmgate.LocalQueuePerPlace*c.MaxLocalRequests)
 		c.LocalWaitSeconds = cmp.Or(c.LocalWaitSeconds, int(llmgate.DefaultLocalWait/time.Second))
 	}
 	if c.MaxLocalQueue < 0 || c.MaxLocalQueue > maxMaxRequests {
@@ -752,10 +751,13 @@ func localUsed(cfg *Config) bool {
 
 const localUnusedNote = `max_local_requests is set, but no route leads to a model of the office's own ("private" or "local" of a route): there is nothing to wait for`
 
-// localText — строка -check об очереди к своей модели (п. 171).
+// localText — строка -check об очереди к своей модели (п. 171 и 172).
 func localText(cfg *Config) string {
-	return fmt.Sprintf("the office's own model gets %s at once; %d more wait up to %d seconds for their turn: private ones first, then questions, then the titles and tags of the chat",
-		count(cfg.MaxLocalRequests, "request"), cfg.MaxLocalQueue, cfg.LocalWaitSeconds)
+	wait := fmt.Sprintf("those who get a turn within %d seconds wait for it", cfg.LocalWaitSeconds)
+	if n := cfg.MaxLocalQueue; n > 0 {
+		wait = fmt.Sprintf("%d more wait up to %d seconds for their turn", n, cfg.LocalWaitSeconds)
+	}
+	return fmt.Sprintf("the office's own model gets %s at once; %s: private ones first, then questions, then the titles and tags of the chat", count(cfg.MaxLocalRequests, "request"), wait)
 }
 
 // chatText — строки -check о словах сотруднику из чата (п. 109).

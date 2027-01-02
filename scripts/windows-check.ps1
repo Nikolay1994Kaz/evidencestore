@@ -488,7 +488,7 @@ try {
     Check ($answer.StatusCode -eq 200 -and $talks.Count -eq 1 -and -not (Shared $talks[0].FullName).Contains("kept-over")) "the gateway has written down that a conversation with the company's word is with the local model, without its name"
     $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalRequests", "1")
     $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
-    Check ($r.Text -match $only -and $g.max_local_requests -eq 1 -and $r.Text -match "the office's own model gets 1 request at once; 4 more wait up to 60 seconds") "-LocalRequests: the settings get the limit, and their check names the queue"
+    Check ($r.Text -match $only -and $g.max_local_requests -eq 1 -and $r.Text -match "the office's own model gets 1 request at once; those who get a turn within 60 seconds wait for it") "-LocalRequests: the settings get the limit, and their check names the queue"
     $body = [Text.Encoding]::UTF8.GetBytes('{"model":"gpt-check","messages":[{"role":"user","content":"when does it end"}]}')
     $answer = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body -Headers $talk
     $seen = Shared $upstreamLog

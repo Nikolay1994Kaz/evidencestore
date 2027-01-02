@@ -850,7 +850,7 @@ func (g *Gateway) fallBack(w http.ResponseWriter, r *http.Request, t *target, fi
 	}
 	if rb.Policy != nil { // к своей модели запрос идёт не в счёт предела
 		p := *rb.Policy
-		p.Count, p.Uncounted = 0, 0
+		p.Count, p.Uncounted, p.Tokens, p.TokensLimit = 0, 0, 0, 0
 		rb.Policy = &p
 	}
 	free, ok := g.turn(w, r, t, ex, who)

@@ -131,7 +131,7 @@ How to install each of them: [Installing](install.md).
 | Store key | The public key of the store. Collectors and auditors know it in advance and check every signature with it |
 | Month key | The key that opens the records of one source and one month. When it is destroyed, their bodies are gone for good |
 | Rule | A line of the rules file: who may use which model or system, and how much. [Rules](rules.md) |
-| Limit | A number in a rule: requests a day, rows in one action, rows in a window |
+| Limit | A number in a rule: requests or tokens a day, rows in one action, rows in a window |
 | Window | For a rule: the time over which the changed rows of an agent are added up. For a bundle: the stretch of time that it covers |
 | Approval | The signed decision of a person about one large change. [Approvals](approvals.md) |
 | Private request | A request in which the gateway found private data. On a route with a local model it stays in the office. [Private requests](private-requests.md) |

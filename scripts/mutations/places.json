@@ -1,0 +1,118 @@
+{
+ "packages": [
+  "./internal/mcpcore/",
+  "./cmd/esmcp/"
+ ],
+ "run": "^Test(Connections|HTTPClosesIdle|HTTPCloseRefuses|ConfigMaxConnections)",
+ "note": "Сколько соединений с системой открыто у агентов разом (DECISIONS, п. 172; internal/mcpcore/places.go) и настройка max_connections сервера перед PostgreSQL.",
+ "mutations": [
+  {
+   "name": "L1 предела нет",
+   "file": "internal/mcpcore/http.go",
+   "old": "\tif cfg.MaxOpen > 0 {",
+   "new": "\tif cfg.MaxOpen > 1000 {"
+  },
+  {
+   "name": "L2 место берётся и вторым вызовом того же агента",
+   "file": "internal/mcpcore/places.go",
+   "old": "if h.places == nil || s.open {",
+   "new": "if h.places == nil {"
+  },
+  {
+   "name": "L3 закрывается последнее, а не самое давнее",
+   "file": "internal/mcpcore/places.go",
+   "old": "!s.used.Before(old.used)",
+   "new": "s.used.Before(old.used)"
+  },
+  {
+   "name": "L4 закрывается соединение, по которому идёт вызов",
+   "file": "internal/mcpcore/places.go",
+   "old": "\t\tdefault:\n\t\t\tcontinue // вызов идёт\n\t\t}\n\t\tif !s.open ||",
+   "new": "\t\tdefault:\n\t\t}\n\t\tif !s.open ||"
+  },
+  {
+   "name": "L5 закрытое место не отдаёт",
+   "file": "internal/mcpcore/places.go",
+   "old": "\t\ts.open = false\n\t\t<-h.places\n",
+   "new": "\t\ts.open = false\n"
+  },
+  {
+   "name": "L6 место отдано, а соединение живо",
+   "file": "internal/mcpcore/places.go",
+   "old": "\ts.core.Close()\n\tif s.open {",
+   "new": "\tif s.open {"
+  },
+  {
+   "name": "L7 ненужное место держится",
+   "file": "internal/mcpcore/places.go",
+   "old": "if s.open && (s.core.Idle() || h.crowd.Load() > 0) {",
+   "new": "if s.open && h.crowd.Load() > 0 {"
+  },
+  {
+   "name": "L8 кончивший вызов о ждущих не знает",
+   "file": "internal/mcpcore/places.go",
+   "old": "if s.open && (s.core.Idle() || h.crowd.Load() > 0) {",
+   "new": "if s.open && s.core.Idle() {"
+  },
+  {
+   "name": "L9 ждёт вечно",
+   "file": "internal/mcpcore/places.go",
+   "old": "\tcase <-late.C:\n\t\treturn errCrowd\n",
+   "new": "\tcase <-late.C:\n\t\th.places <- struct{}{}\n\t\ts.open = true\n\t\treturn nil\n"
+  },
+  {
+   "name": "L10 ушедшего клиента держат",
+   "file": "internal/mcpcore/places.go",
+   "old": "\tcase <-ctx.Done():\n\t\treturn context.Cause(ctx)\n\tcase <-h.drain:\n\t\treturn errStopping\n\tcase <-late.C:",
+   "new": "\tcase <-h.drain:\n\t\treturn errStopping\n\tcase <-late.C:"
+  },
+  {
+   "name": "L11 при остановке ждут до конца",
+   "file": "internal/mcpcore/places.go",
+   "old": "\tcase <-h.drain:\n\t\treturn errStopping\n\tcase <-late.C:",
+   "new": "\tcase <-late.C:"
+  },
+  {
+   "name": "L12 очередь агента не освобождается, когда места нет",
+   "file": "internal/mcpcore/http.go",
+   "old": "} else if err = h.enter(ctx, s); err != nil {\n\t\t\t<-s.turn\n",
+   "new": "} else if err = h.enter(ctx, s); err != nil {\n"
+  },
+  {
+   "name": "L13 простоявшее закрыто, а место занято",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\tif !s.core.Idle() && now.Sub(s.used) >= h.cfg.IdleClose {\n\t\t\th.shut(s)",
+   "new": "\t\tif !s.core.Idle() && now.Sub(s.used) >= h.cfg.IdleClose {\n\t\t\ts.core.Close()"
+  },
+  {
+   "name": "L14 у агента одно соединение, а не два",
+   "file": "cmd/esmcp/main.go",
+   "old": "return *c.MaxConnections / 2",
+   "new": "return *c.MaxConnections"
+  },
+  {
+   "name": "L15 предел и там, где его считает пулер",
+   "file": "cmd/esmcp/main.go",
+   "old": "if c.System != \"postgres\" || c.Pooler || c.MaxConnections == nil {",
+   "new": "if c.System != \"postgres\" || c.MaxConnections == nil {"
+  },
+  {
+   "name": "L16 одного соединения хватит",
+   "file": "cmd/esmcp/main.go",
+   "old": "case *c.MaxConnections < 2:",
+   "new": "case *c.MaxConnections < 1:"
+  },
+  {
+   "name": "L17 предел до двери не доходит",
+   "file": "cmd/esmcp/main.go",
+   "old": "MaxOpen: c.maxOpen(), ",
+   "new": ""
+  },
+  {
+   "name": "L18 отказ — не 503",
+   "file": "internal/mcpcore/http.go",
+   "old": "answer(http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32000, Message: err.Error()}))",
+   "new": "answer(http.StatusOK, reply(msg.ID, nil, &rpcError{Code: -32000, Message: err.Error()}))"
+  }
+ ]
+}

@@ -111,6 +111,12 @@ The machine needs Docker.
   --cloud-limit N
         questions a day to the cloud for each of them (50). What is private in
         a question goes to the office's model instead and is not counted.
+  --cloud-tokens N
+        tokens a day of the cloud for each of them, beside the questions: all
+        that it reads and writes for a person, which is what a cloud charges
+        for. From 1000; no limit until it is given, and 0 takes it off. Look
+        at the manager's page first: the report of the month says how many
+        tokens people use.
   --cloud-pictures
         pictures go to the cloud as they are, where the chat has the cloud
         only. The gateway does not see what is on them, a photo of a passport
@@ -287,6 +293,7 @@ while [ $# -gt 0 ]; do
 	--cloud-pictures) plan_args+=("cloud_pictures=1"); shift ;;
 	--no-cloud-pictures) plan_args+=("cloud_pictures=0"); shift ;;
 	--cloud-limit) need "$@"; plan_args+=("cloud_limit=$2"); shift 2 ;;
+	--cloud-tokens) need "$@"; plan_args+=("cloud_tokens=$2"); shift 2 ;;
 	--database) need "$@"; plan_args+=("database+=$2"); databases_given+=("$2"); shift 2 ;;
 	--no-database) need "$@"; plan_args+=("no_database+=$2"); shift 2 ;;
 	--agent-model) need "$@"; plan_args+=("agent_model=$2"); agent_model_given=1; shift 2 ;;
@@ -984,6 +991,10 @@ def plan(old_path, new_path, server_path, pairs):
         if "," in p["cloud_group"] or "%" in p["cloud_group"]:
             bad("--cloud-group %s: the group's name as in Open WebUI, without a comma or a %%" % p["cloud_group"])
         number(p["cloud_limit"], "--cloud-limit", 1, 1000000)
+        if p.get("cloud_tokens") == "0":
+            p["cloud_tokens"] = ""
+        if p.get("cloud_tokens"):
+            number(p["cloud_tokens"], "--cloud-tokens", 1000, 10 ** 10)
         if not model_name(p.get("private_model", "")):
             bad("--private-model %r: the model's name as the local model lists it, such as qwen3:8b" % p["private_model"])
         # Замена облаку, пока оно не отвечает (when_down; DECISIONS, п. 148):
@@ -991,8 +1002,8 @@ def plan(old_path, new_path, server_path, pairs):
         # не меняется.
         if own:
             p.setdefault("when_down", "0" if had_cloud else "1")
-    elif "cloud_models" in lists or any(pair.split("=", 1)[0] in ("cloud_group", "cloud_limit", "private_model", "when_down") for pair in pairs):
-        bad("--cloud-model, --private-model, --local-when-down, --cloud-group and --cloud-limit go with --cloud, the address of a model API")
+    elif "cloud_models" in lists or any(pair.split("=", 1)[0] in ("cloud_group", "cloud_limit", "cloud_tokens", "private_model", "when_down") for pair in pairs):
+        bad("--cloud-model, --private-model, --local-when-down, --cloud-group, --cloud-limit and --cloud-tokens go with --cloud, the address of a model API")
     for what, names in (("--model", p.get("models", [])), ("--cloud-model", p.get("cloud_models", [])), ("--default-model", [p.get("default_model", "")])):
         for m in names:
             if not model_name(m):
@@ -1138,14 +1149,18 @@ def rules_ours(path, chat_path, marks_path):
             marks += f.read().split()
     return rules_sha(path) in marks or sha(path) == was.get("rules_sha256")
 
+def cloud_limits(p):
+    # Пределы плана p словами правила: вопросов в сутки и, если просили, токенов (п. 173).
+    return dict({"limit": "%s/day" % p["cloud_limit"]}, **({"tokens": "%s/day" % p["cloud_tokens"]} if p.get("cloud_tokens") else {}))
+
 def cloud_rule(rules_path, plan_path):
     # Как правила, которые этот скрипт не пишет, пускают в облако: 0 — как в плане, ту же
-    # группу и с тем же пределом; 3 — иначе; 4 — никого.
+    # группу и с теми же пределами; 3 — иначе; 4 — никого.
     p, v = load(plan_path), rules_of(rules_path)
     groups = {g.get("name"): g.get("service_groups") or [] for g in v.get("groups") or [] if isinstance(g, dict)}
     there = [r for r in v.get("rules") or [] if mine(r) and r.get("route") in ("/cloud", "*")]
     whom = lambda r: p["cloud_group"] in groups.get(r.get("who"), []) if p["cloud_group"] else r.get("who") == "*"
-    if any(whom(r) and r.get("limit") == "%s/day" % p["cloud_limit"] for r in there):
+    if any(whom(r) and {k: r[k] for k in ("limit", "tokens") if k in r} == cloud_limits(p) for r in there):
         return 0
     return 3 if there else 4
 
@@ -1154,7 +1169,7 @@ def cloud_asked(plan_path, chat_path, gate_path):
     # нём там быть не могло: шлюз не принял бы его.
     p, was = load(plan_path), load(chat_path) if os.path.exists(chat_path) else {}
     if any(r.get("path") == "/cloud" for r in load(gate_path).get("routes") or []):
-        print(" and ".join("--" + k.replace("_", "-") for k in ("cloud_group", "cloud_limit") if p.get(k) != was.get(k)))
+        print(" and ".join("--" + k.replace("_", "-") for k in ("cloud_group", "cloud_limit", "cloud_tokens") if (p.get(k) or "") != (was.get(k) or "")))
 
 def write_rules(path, plan_path, gate_conf):
     # Правила: своя модель — всем, кого шлюз пускает; облако — группе чата (или тоже
@@ -1166,7 +1181,7 @@ def write_rules(path, plan_path, gate_conf):
     if p.get("cloud"):
         if p["cloud_group"]:
             groups.append({"name": "cloud", "service_groups": [p["cloud_group"]]})
-        out.append({"service": "llm", "who": "cloud" if p["cloud_group"] else "*", "route": "/cloud", "limit": "%s/day" % p["cloud_limit"], "private": "local" if own else "labels"})
+        out.append({"service": "llm", "who": "cloud" if p["cloud_group"] else "*", "route": "/cloud", **cloud_limits(p), "private": "local" if own else "labels"})
     if own:
         out.append({"service": "llm", "who": "*", "route": "/local"})
     for r in load(gate_conf).get("routes") or DEFAULT_ROUTES:
@@ -1397,6 +1412,10 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         # Слова для поиска — сам вопрос: без лишнего запроса к модели перед
         # каждым вопросом с документом (P-923).
         "ENABLE_RETRIEVAL_QUERY_GENERATION=False",
+        # Пишет в базу чата (SQLite) один, остальные ждут — у Open WebUI пять секунд.
+        # Шестидесяти человекам сразу их не хватало: семнадцать не вошли утром, а вопрос
+        # кончался ответом «database is locked» (P-1208).
+        "DATABASE_SQLITE_PRAGMA_BUSY_TIMEOUT=60000",
     ]
     # Модель векторов — у Ollama (--embeddings): встроенная модель образа
     # знает английский, а русский и казахский читает плохо.
@@ -1421,6 +1440,10 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
     # модели, которой в чате поставили Native (подключения к базам). Настройки
     # самой модели главнее обеих строк.
     can = {} if p["builtin_tools"] == "1" else {"builtin_tools": False, "file_context": True}
+    # Сколько токенов стоил ответ, модель говорит в конце, если её об этом просили. Чат просит
+    # только у модели с этим свойством, и без него токены чата шлюз прикидывал бы по длине
+    # текста (P-836).
+    can["usage"] = True
     if not own:
         # Картинку шлюз в облако не пустит (gate): пусть чат скажет об этом, когда её
         # прикладывают, а не после вопроса.
@@ -1430,8 +1453,7 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         # каждое. Своей модели на это нет, а облаку они стоят денег и шли бы в счёт
         # предела человека (P-789): разговор зовётся своим первым вопросом.
         lines += ["ENABLE_TITLE_GENERATION=False", "ENABLE_TAGS_GENERATION=False", "ENABLE_FOLLOW_UP_GENERATION=False"]
-    if can:
-        lines.append("DEFAULT_MODEL_METADATA=" + json.dumps({"capabilities": can}, separators=(",", ":")))
+    lines.append("DEFAULT_MODEL_METADATA=" + json.dumps({"capabilities": can}, separators=(",", ":")))
     if p["builtin_tools"] != "1":
         lines.append('DEFAULT_MODEL_PARAMS={"function_calling":"legacy"}')
     # Сколько раз один вопрос может вернуться к модели с результатами
@@ -1794,7 +1816,7 @@ def assistant(port, plan_path, server_path, db, session_file, chat_path, model_g
         tools = [t for t in meta.get("toolIds") or [] if t not in wired(was.get("servers") or [])]
         meta["description"] = field("about", meta.get("description"), "description")
         meta["toolIds"] = tools + [t for t in wired(names) if t not in tools]
-        meta["capabilities"] = dict({"builtin_tools": False, "file_context": True}, **(meta.get("capabilities") or {}))
+        meta["capabilities"] = dict({"builtin_tools": False, "file_context": True, "usage": True}, **(meta.get("capabilities") or {}))
         params["system"] = field("words", params.get("system"), "system prompt")
         params["function_calling"] = "native"
         body = {"id": ASSISTANT, "name": field("name", (m or {}).get("name"), "name"), "base_model_id": field("model", (m or {}).get("base_model_id"), "model"),
@@ -2095,7 +2117,8 @@ plan=$tmp/chat.json
 python3 -I "$py" plan "$chat_json" "$plan" "$server" ${plan_args[@]+"${plan_args[@]}"} || exit 1
 val() { python3 -I "$py" get "$plan" "$1"; }
 name=$(val name) port=$(val port) image=$(val image) domain=$(val domain) admin=$(val admin)
-cloud=$(val cloud) cloud_group=$(val cloud_group) cloud_limit=$(val cloud_limit) own=$(val local_model)
+cloud=$(val cloud) cloud_group=$(val cloud_group) cloud_tokens=$(val cloud_tokens) own=$(val local_model)
+cloud_limit="$(val cloud_limit) questions${cloud_tokens:+ and $cloud_tokens tokens} a day each"
 # Кому открыто облако и какими маршрутами ходит чат — словами.
 cloud_whom="everybody the gateway lets in from the chat"
 [ -z "$cloud_group" ] || cloud_whom="the group \"$cloud_group\" of the chat"
@@ -2250,7 +2273,7 @@ else
 	mark=$(python3 -I "$py" rules-sha "$rules_new")
 	rules_said="the rules $rules:"
 	[ -z "$own" ] || rules_said="$rules_said the office's model for everyone the chat names${cloud:+,}"
-	[ -z "$cloud" ] || rules_said="$rules_said the cloud for $cloud_whom, $cloud_limit questions a day each"
+	[ -z "$cloud" ] || rules_said="$rules_said the cloud for $cloud_whom, $cloud_limit"
 fi
 if [ -e "$gate_waits" ] || ! cmp -s "$gate_conf" "$gate_new" || { [ "$rules_own" -eq 1 ] && ! cmp -s "$rules" "$rules_new"; }; then
 	say "the gateway's settings $gate_conf, checked as at a start (esgate -check)"
@@ -2264,6 +2287,9 @@ if [ -e "$gate_waits" ] || ! cmp -s "$gate_conf" "$gate_new" || { [ "$rules_own"
 		fi
 		if grep -q 'unknown field "max_local_requests"' "$tmp/check"; then
 			die "$programs/esgate is older than this script and has no queue to the office's own model (--local-requests): run install-server.sh of this release first. Nothing is changed, and nothing is restarted"
+		fi
+		if grep -q 'unknown field "tokens"' "$tmp/check"; then
+			die "$programs/esgate is older than this script and has no limit in tokens (--cloud-tokens): run install-server.sh of this release first. Nothing is changed, and nothing is restarted"
 		fi
 		die "the gateway would not start with the chat's routes and rules (the reason is above). Nothing is changed, and nothing is restarted"
 	fi
@@ -2841,7 +2867,7 @@ Signing in:        by password again, those people had before the company's sign
 fi
 if [ -n "$cloud" ]; then
 	case $cloud_rule in
-	0) cloud_for="for $cloud_whom, $cloud_limit questions a day each" ;;
+	0) cloud_for="for $cloud_whom, $cloud_limit" ;;
 	3) cloud_for="for those whom your own rules in $policy let ask it" ;;
 	*) cloud_for="for NOBODY yet: your own rules in $policy have none for /cloud" ;;
 	esac

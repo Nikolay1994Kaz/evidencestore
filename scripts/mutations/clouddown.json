@@ -725,8 +725,8 @@
   {
    "name": "D64 место в счёте — и в квитанции замены",
    "file": "internal/llmgate/down.go",
-   "old": "\t\tp.Count, p.Uncounted = 0, 0\n",
-   "new": "\t\tp.Uncounted = 0\n"
+   "old": "\t\tp.Count, p.Uncounted, p.Tokens, p.TokensLimit = 0, 0, 0, 0\n",
+   "new": "\t\tp.Uncounted, p.Tokens, p.TokensLimit = 0, 0, 0\n"
   },
   {
    "name": "D65 предел исчерпан — своя модель не отвечает",

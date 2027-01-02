@@ -354,6 +354,7 @@ The password does not go in clear text over an open network. The database may as
 | `agents` | list | none | Agents with tokens of this server: `name` (1 to 128 characters), `token_sha256` (64 hex) and `owner`, the person who answers for the agent. Each agent has a token of its own. With `approvals` every entry needs an `owner` |
 | `allowed_origins` | list | empty | Exact values of the `Origin` header the server accepts. A request with any other `Origin` is refused |
 | `idle_close` | duration | `"5m"` | A connection to the database without calls for this long is closed. The next call opens a new one and checks the role again. `"0s"`: never |
+| `max_connections` | number, 2 or more | `20` | How many connections to PostgreSQL the server holds at most, for all agents together: [Many agents](#many-agents-and-the-connections-of-the-database). Not with `"pooler": true`, and not for 1C or an HTTP system |
 | `metrics_listen` | host:port | no page | Address of the `/metrics` page, for example `127.0.0.1:9471`: calls, changes and what the rules stopped, without names of agents ([Monitoring](monitoring.md#the-servers-before-databases-and-systems)). Each server on a machine needs a port of its own |
 
 The network mode needs `agents` or `users_file`. `agent` and `owner` at the top of the file are for stdio only. The settings of this table except `listen` are refused over stdio.
@@ -466,8 +467,20 @@ After that the database gives only greater ids, crash or not. If the fence fails
 What it costs and needs:
 
 - one more round trip and one flush of the log for each action and each undo;
-- two connections for each agent instead of one: count them in `max_connections` and in the connection limit of the role;
+- two connections for an agent instead of one: the server counts them in its [`max_connections`](#many-agents-and-the-connections-of-the-database), and the connection limit of the role must not be lower;
 - the right `EXECUTE` on `pg_logical_emit_message`, which every role has by default. A program that reads logical messages from the log sees one for each action.
+
+## Many agents and the connections of the database
+
+An agent keeps its connection between calls, so that the next call does not wait for a new one, and an agent that changes rows takes two. PostgreSQL gives 100 connections to everybody together unless you raise that. In the company's chat [every employee is an agent](chat.md#the-databases-in-the-chat), and without a limit sixty people who ask at once would take them all: the company's other programs would be refused with `remaining connection slots are reserved`.
+
+So the server holds at most `max_connections` of them, 20 by default: ten agents at a time.
+
+- An agent without a connection takes the one that has been idle longest. The agent that had it notices nothing: its next call opens a new one.
+- When every connection is in the middle of a call, a new call waits until one ends, up to a minute. Then it is refused, and nothing was done.
+- A call that waits for a [person's approval](approvals.md) holds no connection.
+
+Raise `max_connections` when many agents run long queries at the same time, and keep it well under the `max_connections` of the database itself. Each server counts its own: two servers before one database hold 40. For hundreds of agents take a [connection pooler](#behind-a-connection-pooler).
 
 ## Behind a connection pooler
 
@@ -574,6 +587,7 @@ This section is for a developer of an MCP client, and for whoever reads the log 
 | `unsupported startup parameter: extra_float_digits` | `dsn` leads to PgBouncer, and `pooler` is not set | Set `"pooler": true`. Do not use `ignore_startup_parameters`: the pooler would drop the settings silently |
 | `the connection pooler has most likely no free connection for it` | The pool of the role is not larger than `pooler_actions` | Raise `default_pool_size`, or lower `pooler_actions` |
 | `8 other actions have been running in the database for 1m0s, and this server runs no more at once` | Long actions of other agents hold all places | Try later. If it happens often, raise `pooler_actions` and the pool together |
+| `other agents have held all the connections of this server to the system for a minute: nothing was done` | More agents than half of `max_connections` run long calls at once | Try later. If it happens often, raise [`max_connections`](#many-agents-and-the-connections-of-the-database) |
 | `the server asks for the password in clear text over an unencrypted connection: refused` | `password` in `pg_hba.conf`, and no encryption | `sslmode=require` or `verify-full`, or `scram-sha-256` on the database server |
 | `401` in the client | The token is not on the users file, `access` lacks this service, or the line in `agents` is gone | See the server's log: it names a person it knows. Then [People and tokens](people-and-tokens.md) |
 | `MCP tool call requires approval` in Codex | `codex exec` asks nobody | `default_tools_approval_mode = "approve"` ([Codex](#codex)) |

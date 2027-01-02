@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// Чего не сказано, ставит умолчание: по четыре ждущих на место и минута. Без предела нет
-// ни очереди, ни срока — назвать их одних значит ошибиться, и об этом сказано.
+// Чего не сказано, ставит умолчание: минута, и ждут все, кто за неё дождётся (ноль: сколько
+// их, считает шлюз). Без предела нет ни очереди, ни срока — назвать их одних значит
+// ошибиться, и об этом сказано.
 func TestConfigMaxLocalRequests(t *testing.T) {
 	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
 	type got struct {
@@ -19,8 +20,8 @@ func TestConfigMaxLocalRequests(t *testing.T) {
 	for body, want := range map[string]got{
 		``:                            {},
 		`, "max_local_requests": 0`:   {},
-		`, "max_local_requests": 1`:   {1, 4, time.Minute},
-		`, "max_local_requests": 256`: {256, 1024, time.Minute},
+		`, "max_local_requests": 1`:   {1, 0, time.Minute},
+		`, "max_local_requests": 256`: {256, 0, time.Minute},
 		`, "max_local_requests": 2, "max_local_queue": 1, "local_wait_seconds": 3600`:  {2, 1, time.Hour},
 		`, "max_local_requests": 2, "max_local_queue": 65536, "local_wait_seconds": 1`: {2, 65536, time.Second},
 	} {
@@ -52,13 +53,14 @@ func TestConfigMaxLocalRequests(t *testing.T) {
 // -check говорит, сколько запросов получит своя модель и кто первый, а предел без своей
 // модели — предупреждение.
 func TestCheckNamesTheQueueToTheOwnModel(t *testing.T) {
-	for name, c := range map[string]struct{ routes, want, warns string }{
-		"a route for private requests": {`"private": "http://127.0.0.1:4000"`, "the office's own model gets 2 requests at once; 8 more wait up to 60 seconds for their turn: private ones first, then questions, then the titles and tags of the chat", ""},
-		"a local route":                {`"local": true`, "the office's own model gets 2 requests at once; 8 more wait", ""},
-		"no own model":                 {`"when_down": ""`, "", "max_local_requests is set, but no route leads to a model of the office's own"},
+	for name, c := range map[string]struct{ routes, more, want, warns string }{
+		"a route for private requests": {`"private": "http://127.0.0.1:4000"`, "", "the office's own model gets 2 requests at once; those who get a turn within 60 seconds wait for it: private ones first, then questions, then the titles and tags of the chat", ""},
+		"a local route":                {`"local": true`, "", "the office's own model gets 2 requests at once; those who get a turn", ""},
+		"a queue that is named":        {`"local": true`, `"max_local_queue": 5, `, "the office's own model gets 2 requests at once; 5 more wait up to 60 seconds for their turn: private ones first", ""},
+		"no own model":                 {`"when_down": ""`, "", "", "max_local_requests is set, but no route leads to a model of the office's own"},
 	} {
 		_, path := checkBench(t, func(body string) string {
-			return strings.Replace(body, `"listen"`, `"max_local_requests": 2, "routes": [{"path": "/anthropic", "api": "anthropic", "upstream": "https://api.anthropic.com", `+c.routes+`}], "listen"`, 1)
+			return strings.Replace(body, `"listen"`, `"max_local_requests": 2, `+c.more+`"routes": [{"path": "/anthropic", "api": "anthropic", "upstream": "https://api.anthropic.com", `+c.routes+`}], "listen"`, 1)
 		})
 		cfg, err := loadConfig(path)
 		if err != nil {

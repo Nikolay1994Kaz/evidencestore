@@ -74,10 +74,11 @@ const kindsList = (list) => (list || []).map((f) => kindShort(f.kind) + " ×" + 
 const count = (n, one, few, many) => num(n) + " " + plural(n, one, few, many);
 
 // grid — таблица отчёта: заголовки и строки; words — номера столбцов со словами, прочие —
-// числа, и они прижаты вправо. Широкая на телефоне прокручивается сама, а не вся страница.
-function grid(words, heads, rows) {
+// числа, и они прижаты вправо. Широкая на телефоне прокручивается сама, а не вся страница. tight —
+// чисел много: их заголовки идут в две строки, иначе словам первого столбца не осталось бы места.
+function grid(words, heads, rows, tight) {
   const cls = (i) => (words.includes(i) ? {} : { class: "n" });
-  return el("div", { class: "wide" }, el("table", { class: "rep" }, el("thead", {}, el("tr", {}, ...heads.map((h, i) => el("th", { ...cls(i), text: h })))),
+  return el("div", { class: "wide" }, el("table", { class: tight ? "rep tight" : "rep" }, el("thead", {}, el("tr", {}, ...heads.map((h, i) => el("th", { ...cls(i), text: h })))),
     el("tbody", {}, ...rows.map((r) => el("tr", r.total ? { class: "total" } : {}, ...(r.total || r).map((c, i) => el("td", cls(i), ...(Array.isArray(c) ? c : [String(c)]))))))));
 }
 
@@ -95,7 +96,7 @@ function reportPage(r, was, key) {
   if (a && late(a.since)) out.push(el("p", { class: "repnote", text: "Действия агентов страница знает с " + dayOf(a.since) + ": более ранних здесь нет." }));
   out.push(el("ul", { class: "repsum" }, ...reportBrief(r).map((t) => el("li", { class: t.bad ? "bad" : t.ok ? "ok" : "", text: t.text }))));
 
-  const then = was ? monthName(monthKey(monthStart(key, -1))) : "";
+  const then = was ? monthName(monthKey(monthStart(key, -1))) : "", spent = (where) => r.tokens[where] || was && was.tokens[where];
   const line = (name, f, kinds) => [[el("span", { text: name }), kinds && kinds(r) ? el("small", { text: kinds(r) }) : null], num(f(r)), ...(was ? [num(f(was))] : [])];
   out.push(el("h3", { text: "Вопросы к моделям" }), grid([0], ["", monthName(key), ...(was ? [then] : [])], [
     line("Запросов", (x) => x.requests), line("Людей и агентов, которые спрашивали", (x) => x.people),
@@ -103,20 +104,43 @@ function reportPage(r, was, key) {
     line("Не отправлено: правила или гриф", (x) => x.routes.refused),
     line("Личное ушло в облако как есть", (x) => x.routes.exposed, (x) => kindsList(x.routes.exposed_why)),
     line("Вместо личного облако получило метки", (x) => x.routes.labelled || 0, (x) => kindsList(x.routes.labelled_why)),
-    ...(r.unchecked || was && was.unchecked ? [line("Ушло в облако без проверки на личное", (x) => x.unchecked)] : [])]));
+    ...(r.unchecked || was && was.unchecked ? [line("Ушло в облако без проверки на личное", (x) => x.unchecked)] : []),
+    ...(spent("cloud") ? [line("Токенов прочли и написали модели в облаке", (x) => x.tokens.cloud)] : []),
+    ...(spent("local") ? [line("Токенов прочла и написала своя модель", (x) => x.tokens.local)] : [])]));
   if (!was && r.since && !late(r.since) && !knownWhole(r.since, monthKey(monthStart(key, -1)))) out.push(el("p", { class: "hint", text: "Месяц раньше здесь не показан: целиком страница его не знает — первый запрос от " + dayOf(r.since) + "." }));
   if (r.leaks.length) {
     out.push(grid([0, 2], ["Чьё личное ушло как есть", "Запросов", "Что это было"], r.leaks.map((p) => [[p.user + (p.department ? ", " + p.department : "")], num(p.exposed), kindsList(p.kinds)])));
     if (r.leaks_more) out.push(el("p", { class: "hint", text: "и ещё " + count(r.leaks_more, "человек", "человека", "человек") }));
   }
-  if (r.teams.length > 1) out.push(el("h3", { text: "По отделам" }), grid([0], ["Отдел", "Людей и агентов", "Запросов", "Личное как есть", "Метками", "Отказано"],
-    r.teams.map((t) => [t.name || "без отдела", num(t.people), num(t.requests), num(t.exposed), num(t.labelled), num(t.refused)])));
+  if (r.teams.length > 1) out.push(el("h3", { text: "По отделам" }), grid([0], ["Отдел", "Людей и агентов", "Запросов", "Личное как есть", "Метками", "Отказано", ...tokenHeads(r)],
+    r.teams.map((t) => [t.name || "без отдела", num(t.people), num(t.requests), num(t.exposed), num(t.labelled), num(t.refused), ...tokenCells(r, t)]), true));
+  out.push(...reportTokens(r));
   if (a) out.push(...reportActions(a));
   if (r.all) out.push(...reportSettings(r));
   out.push(el("p", { class: "repproof" + (r.not_intact ? " bad" : ""), text: r.not_intact
     ? "Журнал не цел. Страница прочла " + count(r.receipts, "квитанцию", "квитанции", "квитанций") + ", из них не целы " + num(r.not_intact) + ": их изменили, вынули или писал не тот, кто должен. Какие — на вкладках, с пометкой «не цела»."
     : "Журнал цел. Страница прочла " + count(r.receipts, "квитанцию", "квитанции", "квитанций") + " и проверила подпись и место каждой в цепочке." }, el("span", { class: "repfoot", text: " Чего через шлюз и серверы не проходило, здесь нет." })));
   return out;
+}
+
+// tokenHeads, tokenCells — столбцы токенов счёта x: облако и своя модель, которой без них нет.
+const tokenHeads = (r) => [...(r.tokens.cloud ? ["Токенов в облаке"] : []), ...(r.tokens.local ? ["Токенов у своей модели"] : [])];
+const tokenCells = (r, x) => [...(r.tokens.cloud ? [tok(x.tokens_cloud)] : []), ...(r.tokens.local ? [tok(x.tokens_local)] : [])];
+
+// reportTokens — кто сколько израсходовал: токены — всё, что модель прочла и написала (п. 173). Список
+// нужен тому, кто выбирает предел: на бумаге, у директора, остаются итог и отделы.
+function reportTokens(r) {
+  const t = r.tokens, out = [];
+  if (!r.spenders.length && !t.uncounted) return out;
+  out.push(el("h3", { text: "Кто сколько израсходовал" }));
+  if (r.spenders.length) out.push(grid([0], ["Сотрудник или агент", "Запросов", ...tokenHeads(r), ...(t.cloud ? ["Облако за самый большой день"] : [])],
+    r.spenders.map((p) => [p.user + (p.department ? ", " + p.department : ""), num(p.requests), ...tokenCells(r, p), ...(t.cloud ? [tok(p.tokens_day)] : [])]), true));
+  if (r.spenders_more) out.push(el("p", { class: "hint", text: "и ещё " + count(r.spenders_more, "человек", "человека", "человек") }));
+  const notes = ["Токены — весь текст, который модель прочла и написала; длинный разговор она читает заново с каждым вопросом." + (t.cloud ? " Предел на них в сутки ставит правило шлюза: выбрать его помогает самый большой день." : "")];
+  if (t.estimated) notes.push("У " + count(t.estimated, "ответа", "ответов", "ответов") + " модель их не назвала: там прикидка по длине текста.");
+  if (t.uncounted) notes.push("У " + count(t.uncounted, "ответа", "ответов", "ответов") + " они неизвестны и сюда не вошли: шлюз прежней версии их не считал.");
+  out.push(el("p", { class: "hint", text: notes.join(" ") }));
+  return [el("section", { class: "screen" }, ...out)];
 }
 
 // reportBrief — главное в нескольких строках.

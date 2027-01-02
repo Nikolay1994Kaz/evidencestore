@@ -113,6 +113,9 @@ type watcher struct {
 	stop    string
 	errType string
 	usage   usage
+	// thought — сколько байт размышлений пришло: в квитанцию они не идут, а токенов стоят
+	// (tokens.go).
+	thought int64
 	// calls — вызовы инструментов (те же, что tools, по порядку) с
 	// аргументами; open — вызовы, чьи аргументы ещё идут кусками, по месту в
 	// ответе (номер блока, вызова или элемента).
@@ -265,6 +268,8 @@ type usageOut struct {
 	Out        int64 `json:"out"`
 	CacheRead  int64 `json:"cache_read,omitempty"`
 	CacheWrite int64 `json:"cache_write,omitempty"`
+	// Estimated — модель расхода не назвала: это прикидка шлюза по длине текста (tokens.go).
+	Estimated bool `json:"estimated,omitempty"`
 	// CostMicros — во что вопрос обошёлся, в миллионных доллара США, по
 	// подсчёту клиента (telemetry.go): при подписке — цена того же через API.
 	CostMicros int64 `json:"cost_usd_micros,omitempty"`
@@ -316,6 +321,7 @@ func (w *watcher) messagesEvent(data []byte) {
 		Delta *struct {
 			Type        string `json:"type"`
 			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
 			PartialJSON string `json:"partial_json"`
 			StopReason  string `json:"stop_reason"`
 		} `json:"delta"`
@@ -352,6 +358,8 @@ func (w *watcher) messagesEvent(data []byte) {
 			switch d.Type {
 			case "text_delta":
 				w.text.add(d.Text)
+			case "thinking_delta":
+				w.thought += int64(len(d.Thinking))
 			case "input_json_delta":
 				if c := w.open["a"+string(ev.Index)]; c != nil {
 					c.args.add(d.PartialJSON)
@@ -423,7 +431,7 @@ func (w *watcher) tool(name string) *toolCall {
 }
 
 // messagesJSON — ответ Anthropic одним JSON: сообщение, ошибка или подсчёт
-// токенов. true — тело дошло целиком.
+// токенов (число его — не расход: usage в tokens.go). true — тело дошло целиком.
 func (w *watcher) messagesJSON(body []byte) bool {
 	var m struct {
 		Content []struct {
@@ -432,10 +440,9 @@ func (w *watcher) messagesJSON(body []byte) bool {
 			Name  string          `json:"name"`
 			Input json.RawMessage `json:"input"`
 		} `json:"content"`
-		StopReason  string     `json:"stop_reason"`
-		Usage       *usageWire `json:"usage"`
-		InputTokens *int64     `json:"input_tokens"` // ответ подсчёта токенов
-		Error       *struct {
+		StopReason string     `json:"stop_reason"`
+		Usage      *usageWire `json:"usage"`
+		Error      *struct {
 			Type string `json:"type"`
 		} `json:"error"`
 	}
@@ -455,9 +462,6 @@ func (w *watcher) messagesJSON(body []byte) bool {
 	}
 	w.stop = clipUTF8(m.StopReason, 64)
 	w.usage.merge(m.Usage)
-	if m.InputTokens != nil {
-		w.usage.merge(&usageWire{Input: m.InputTokens})
-	}
 	if m.Error != nil {
 		w.errType = clipUTF8(m.Error.Type, 64)
 	}

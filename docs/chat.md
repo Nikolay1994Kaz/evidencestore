@@ -177,6 +177,21 @@ To let more in, write a `CONTENT_SECURITY_POLICY` of your own into `/etc/evidenc
 
 In the chat, a private question is answered under the name of the cloud's model. A note under the answer says that the office's model answered ([What the chat's people are told](#what-the-chats-people-are-told)).
 
+### How much of the cloud a person may use
+
+A cloud does not charge for questions. It charges for tokens: all the text it reads and writes. The chat sends the whole conversation with every question, and a document goes with each question about it, so one person can use in an hour what another uses in a month.
+
+1. **See what people use.** The [report of a month](manager-page.md#the-report-of-a-month) has the tokens of each department and of the ten people with the most, and the biggest day of each. Under an answer in the chat, the person sees its own tokens: the button with the "i".
+2. **Set the limit,** if you need one. Choose it above the biggest day of an ordinary person:
+
+   ```sh
+   sudo ./install-chat.sh --cloud-tokens 300000
+   ```
+
+   It stands beside `--cloud-limit`, and the one that is used up first closes the cloud until midnight. The person reads why, and that the office's own model is still open. `--cloud-tokens 0` takes it off.
+
+What counts, and what happens when a model gives no count: [A limit in tokens](rules.md#a-limit-in-tokens).
+
 ### While the cloud does not answer
 
 The API of the cloud can be out of reach or overloaded. The office's own model then answers in its place, with a note under the answer, and the next question after the cloud is back goes to the cloud again. Such an answer does not count against the limit, and it comes when the limit is used up too. A person outside the group is refused as before.
@@ -202,7 +217,7 @@ sudo ./install-chat.sh --local-requests 1
 - **A private question goes first.** It may not go to the cloud, so it has nobody else to ask.
 - **People take turns.** The second question of a person, or the next step of their agent, waits until the others have had one.
 - **The titles, the tags and the follow-up questions** that the chat asks for itself wait for everybody.
-- **Nobody waits longer than a minute.** Then the person reads that the model is busy, and "Try again" asks it once more.
+- **Nobody waits longer than a minute.** A person who would not get a turn in that time reads at once that the model is busy, and "Try again" asks it once more.
 
 `--local-requests 0` takes the limit off. How long the queue is and how long one waits: [The queue to your own model](gateway-settings.md#the-queue-to-your-own-model). [Graphs](graphs.md) show both.
 
@@ -430,6 +445,7 @@ An employee in the chat reads one short sentence when the gateway refuses a ques
 | The day's limit of the cloud is used up | "The cloud's limit for today is used up: 50 questions a day. Ask our own model: this limit is not for it. The cloud opens again tomorrow." |
 | The same, when no route to the office's own model is open to the person | "The cloud's limit for today is used up: 50 questions a day. It opens again tomorrow." |
 | The day's limit of the office's own model is used up | "This model's limit for today is used up: 5 questions a day. It opens again tomorrow." |
+| The [tokens of the day](#how-much-of-the-cloud-a-person-may-use) are used up | "The cloud's limit for today is used up: 300 000 tokens a day. Tokens are all the text it reads and writes for you, and a long conversation is read anew with every question. Ask our own model: this limit is not for it. The cloud opens again tomorrow." |
 | No rule lets the person use this model | "This model is not open to you. Choose another model or ask your administrator: IT, ext. 204." |
 | The gateway does not know the person's email, or their access or term has ended | "Your chat account has no access to the AI. Ask your administrator: IT, ext. 204." |
 | The service itself is refused: its token came from another address, it named nobody, or its own access or term has ended | "The chat cannot reach the AI right now. Tell your administrator: IT, ext. 204." |
@@ -701,6 +717,7 @@ The first command deletes the service and the container. The chat's data and set
 | `--local-requests N` | no limit | How many requests the office's own model answers at once. The rest wait, [private ones first](#a-busy-model). `0` takes the limit off |
 | `--cloud-group NAME`, `--no-cloud-group` | `cloud`; everybody in an office without a model of its own | The group of the chat whose people may ask the cloud, or everybody |
 | `--cloud-limit N` | 50 | Questions a day to the cloud for each of them, 1 to 1,000,000 |
+| `--cloud-tokens N` | no limit | [Tokens a day](#how-much-of-the-cloud-a-person-may-use) of the cloud for each of them, 1,000 to 10,000,000,000. `0` takes the limit off |
 | `--cloud-pictures`, `--no-cloud-pictures` | off | In an office without a model of its own: pictures go to the cloud, [whatever is on them](#what-the-labels-hide-and-what-not) |
 | `--database NAME`, `--no-database NAME` | none | A server of `install-mcp.sh` that [the chat's assistant](#the-databases-in-the-chat) works with, or no longer. Give it once for each |
 | `--agent-model ID` | the model of a new conversation | The model the assistant works on, one of those the chat shows |
@@ -799,7 +816,8 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
    | `CONTENT_SECURITY_POLICY` | What the page may load, with the chat's own address in it: take the line from the example file. Without it a picture in an answer can carry the company's data to a stranger ([What an answer can load](#what-an-answer-can-load)) |
    | `ENABLE_ARTIFACTS`, `ENABLE_TETHER` | `false`, both: saved pages are out of that policy's reach, and a model that a person adds through Tether is asked past the gateway |
    | `CORS_ALLOW_ORIGIN` | The address by which people open the chat; several with `;` between them. By default a page of any site is answered |
-   | `DEFAULT_MODEL_METADATA`, `DEFAULT_MODEL_PARAMS` | Turn the built-in tools off for a small model, and keep its documents: see the example file. `"builtin_tools":false` alone takes the documents away too, and nothing says so |
+   | `DATABASE_SQLITE_PRAGMA_BUSY_TIMEOUT` | `60000`, in milliseconds: how long the chat waits for its own database while others write to it. With the default of 5 seconds, sign-ins and questions fail when about 60 people come at once |
+   | `DEFAULT_MODEL_METADATA`, `DEFAULT_MODEL_PARAMS` | Turn the built-in tools off for a small model, and keep its documents: see the example file. `"builtin_tools":false` alone takes the documents away too, and nothing says so. `"usage":true` makes the chat ask the model how many tokens an answer took: without it the gateway [estimates](rules.md#a-limit-in-tokens) them |
    | `BYPASS_MODEL_ACCESS_CONTROL` | `false`, the default: a user sees only the models you gave them access to. Give the office's model to everyone (in Open WebUI's API, a grant to the user `*`) and the cloud's to the group, and look at the list as a person without groups |
 
    The headers of each connection:

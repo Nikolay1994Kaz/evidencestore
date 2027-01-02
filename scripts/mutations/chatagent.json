@@ -195,8 +195,8 @@
   {
    "name": "G33 замена облаку записана шагом",
    "file": "internal/llmgate/down.go",
-   "old": "\t\tp.Count, p.Uncounted = 0, 0",
-   "new": "\t\tp.Count = 0"
+   "old": "\t\tp.Count, p.Uncounted, p.Tokens, p.TokensLimit = 0, 0, 0, 0",
+   "new": "\t\tp.Count, p.Tokens, p.TokensLimit = 0, 0, 0"
   },
   {
    "name": "G34 помощник назван дважды",

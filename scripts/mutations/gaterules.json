@@ -93,8 +93,8 @@
   {
    "name": "G15 вчерашние квитанции идут в счёт",
    "file": "internal/llmgate/rules.go",
-   "old": "if err != nil || r.Step != StepRequest || r.Time.Before(start) || r.Time.After(now) {",
-   "new": "if err != nil || r.Step != StepRequest || r.Time.After(now) {"
+   "old": "if err != nil || r.Time.Before(start) || r.Time.After(now) {",
+   "new": "if err != nil || r.Time.After(now) {"
   },
   {
    "name": "G16 предел пропускает лишний запрос",
@@ -177,14 +177,14 @@
   {
    "name": "W8 отбор «облако» в Postgres берёт отказ",
    "file": "internal/view/pg.go",
-   "old": "where = append(where, \"local = '' AND request IS NOT NULL AND refused = '' AND error <> \"+lit(refusedError))",
-   "new": "where = append(where, \"local = '' AND request IS NOT NULL\")"
+   "old": "\t\t\twhere = append(where, cloudSQL)",
+   "new": "\t\t\twhere = append(where, \"local = '' AND request IS NOT NULL\")"
   },
   {
    "name": "W9 счёт «облако» в Postgres берёт отказ",
    "file": "internal/view/pg.go",
-   "old": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused')",
-   "new": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL)"
+   "old": "count(*) FILTER (WHERE %[5]s), count(*) FILTER (WHERE %[6]s),",
+   "new": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND %[5]s IS NOT NULL), count(*) FILTER (WHERE %[6]s),"
   },
   {
    "name": "W10 столбец refused не пишется",

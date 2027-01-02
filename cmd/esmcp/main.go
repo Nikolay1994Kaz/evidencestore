@@ -124,6 +124,11 @@ type Config struct {
 	// через пулер (P-1016): пул роли сервера должен быть больше. По умолчанию
 	// 8 — при пуле PgBouncer по умолчанию, 20, остаётся и чтениям.
 	PoolerActions *int `json:"pooler_actions"`
+	// MaxConnections — сколько соединений с базой сервер держит самое большее, у всех
+	// агентов вместе (mcpcore, places.go; DECISIONS, п. 172). В чате агент — каждый
+	// сотрудник, а соединения у базы общие с программами компании. По умолчанию 20.
+	// Через пулер их считает он.
+	MaxConnections *int `json:"max_connections"`
 	// Agent — имя агента в квитанциях (stdio). В сетевом режиме его нет:
 	// имя каждого агента — в agents.
 	Agent string `json:"agent"`
@@ -310,6 +315,24 @@ const replyMargin = 15 * time.Second
 // с базой в сетевом режиме.
 const defaultIdleClose = 5 * time.Minute
 
+// defaultMaxConnections — сколько соединений с базой у всех агентов вместе
+// (Config.MaxConnections): пятая часть того, что PostgreSQL даёт по умолчанию.
+const defaultMaxConnections = 20
+
+// maxOpen — у скольких агентов соединение с системой открыто разом: у PostgreSQL их до двух
+// на агента — для действия и для забора его номера. 0 — без предела.
+func (c *Config) maxOpen() int {
+	if c.System != "postgres" || c.Pooler || c.MaxConnections == nil {
+		return 0
+	}
+	return *c.MaxConnections / 2
+}
+
+// door — настройки сетевой двери: кто за ней, откуда зовут и сколько соединений она держит.
+func (c *Config) door(people *users.List, core func(agent string) *mcpcore.Core, log *slog.Logger) mcpcore.HTTPConfig {
+	return mcpcore.HTTPConfig{Agents: c.agents, Users: people, Origins: c.AllowedOrigins, IdleClose: c.IdleClose.D(), MaxOpen: c.maxOpen(), Core: core, Log: log}
+}
+
 // defaultWait — сколько вызов с номером одобрения ждёт решения человека
 // (approvals.wait): Claude Code уводит такой вызов в фон, и час ожидания
 // работе не мешает.
@@ -379,8 +402,8 @@ func loadConfig(path string) (*Config, error) {
 		if c.Agent == "" {
 			errs = append(errs, errors.New("agent: name the agent (it goes into every receipt, and the rules know it by this name)"))
 		}
-		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || c.UsersFile != "" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil || c.MetricsListen != "" {
-			errs = append(errs, errors.New("tls_cert, tls_key, metrics_listen, agents, users_file, allowed_origins and idle_close are for the network mode: set listen, or leave them out"))
+		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || c.UsersFile != "" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil || c.MaxConnections != nil || c.MetricsListen != "" {
+			errs = append(errs, errors.New("tls_cert, tls_key, metrics_listen, agents, users_file, allowed_origins, idle_close and max_connections are for the network mode: set listen, or leave them out"))
 		}
 	} else {
 		errs = append(errs, c.network()...)
@@ -439,6 +462,15 @@ func loadConfig(path string) (*Config, error) {
 		errs = append(errs, errors.New("pooler_actions goes with \"pooler\": true"))
 	case *c.PoolerActions < 1:
 		errs = append(errs, errors.New("pooler_actions is 1 or more"))
+	}
+	switch {
+	case c.MaxConnections == nil:
+		def := defaultMaxConnections
+		c.MaxConnections = &def
+	case c.Pooler:
+		errs = append(errs, errors.New("max_connections is for a direct connection to the database: behind a pooler its pool bounds them, and pooler_actions how many actions run at once"))
+	case *c.MaxConnections < 2:
+		errs = append(errs, errors.New("max_connections is 2 or more: an agent that changes rows takes two"))
 	}
 	if c.ReplyTimeout == nil {
 		def := config.Duration(0)
@@ -568,8 +600,8 @@ func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
 // PostgreSQL нет.
 func (c *Config) oneC(dir string) []error {
 	var errs []error
-	if c.DSN != "" || c.Pooler || c.PoolerActions != nil || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
-		errs = append(errs, errors.New("dsn, pooler, pooler_actions, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"1c\" the timeouts are in the section 1c"))
+	if c.DSN != "" || c.Pooler || c.PoolerActions != nil || c.MaxConnections != nil || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
+		errs = append(errs, errors.New("dsn, pooler, pooler_actions, max_connections, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"1c\" the timeouts are in the section 1c"))
 	}
 	o := c.OneC
 	if o == nil {
@@ -1123,8 +1155,7 @@ func serveHTTP(ctx context.Context, cfg *Config, people *users.List, core func(s
 			return err
 		}
 	}
-	h := mcpcore.NewHTTP(mcpcore.HTTPConfig{Agents: cfg.agents, Users: people, Origins: cfg.AllowedOrigins, IdleClose: cfg.IdleClose.D(),
-		Core: core, Log: log})
+	h := mcpcore.NewHTTP(cfg.door(people, core, log))
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cert != nil {
 		tc.GetCertificate = cert.GetCertificate

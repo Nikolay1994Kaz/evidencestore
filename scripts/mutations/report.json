@@ -62,8 +62,8 @@
   {
    "name": "R10 из базы — отказ правил среди облака",
    "file": "internal/view/report.go",
-   "old": "AND refused = '' AND error <> 'refused'), count",
-   "new": "), count"
+   "old": "count(*) FILTER (WHERE %[6]s), count(*) FILTER (WHERE %[13]s),",
+   "new": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL), count(*) FILTER (WHERE %[13]s),"
   },
   {
    "name": "R11 из базы — сбой как отказ не виден",
