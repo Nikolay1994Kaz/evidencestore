@@ -93,6 +93,7 @@ A field that has nothing to say is left out.
 | `local` | `true`: the model of the route is on the office's own server |
 | `model` | The model that the client asked for, up to 256 bytes of its name |
 | `model_sent` | The name that the request left with, when the gateway sent it to the [local model](private-requests.md#ollama-without-litellm) under that model's own name |
+| `waited_ms` | How many milliseconds the request waited for [its turn](gateway-settings.md#the-queue-to-your-own-model) at the office's own model before it left. The time of the receipt is when the request came |
 | `stream` | `true`: the client asked for the answer as a stream |
 | `policy` | What the [rules](rules.md) decided: `version` (the SHA-256 of the rules file), `rule` (the number of the rule), `count` and `limit` (which request of the day it was, and how many are allowed), `uncounted` (in place of `count`: a [step of a task](chat.md#the-limits-of-a-task) in the chat, which does not count toward the limit; the number says which step of the day it was), `refused` (`no-rule`, `limit`, or `no-tools` for an assistant of the chat without its systems) |
 
@@ -167,6 +168,7 @@ To count what people asked, leave out the requests that another one names in `do
 | `stop` | Why the model stopped: Anthropic's `stop_reason`, `finish_reason` of Chat Completions, or the status of a Responses answer or the reason why it is incomplete |
 | `usage` | The tokens, as the API counts them: `in`, `out`, `cache_read`, `cache_write`. With OpenAI `in` includes `cache_read`, with Anthropic it does not. In observation also `cost_usd_micros`, the client's own count of the cost in millionths of a dollar |
 | `ms` | Milliseconds from the request to the end of the answer |
+| `first_ms` | Milliseconds from the request to the first piece of the answer: a word, a thought or a call of a tool. It tells a slow model from a long answer. Not there when the answer came whole, or when it was not read |
 | `tries` | How many times the gateway sent the request to the model, when it was more than once: it [asks a cloud that does not answer](llm-gateway.md#what-people-see) by itself, and sends a request once more when an open connection breaks under it. `status`, `error` and the answer are those of the last time |
 | `complete` | `true`: the answer reached its end |
 | `exposed` or `checked` | On a route without a local model: the kinds and counts of private data in the whole body of the request, or that the whole body was read and nothing was found |

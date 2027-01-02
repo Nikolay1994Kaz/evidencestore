@@ -54,6 +54,7 @@ package llmgate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -74,6 +75,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
@@ -178,6 +180,13 @@ type Config struct {
 	// 429 с Retry-After, без квитанции. Иначе один сотрудник занимал все
 	// места, не читая ответов. 0 — без предела на человека.
 	MaxPerPerson int
+	// MaxLocal — сколько запросов разом шлюз шлёт одной своей модели (turn.go);
+	// остальные ждут своей очереди, личное — первым. 0 — без предела: сколько пришло.
+	// LocalQueue — сколько запросов может ждать; 0 — LocalQueuePerPlace на каждое место.
+	// LocalWait — сколько ждать; 0 — DefaultLocalWait. Не дождался или нет места — 503
+	// с Retry-After, без квитанции.
+	MaxLocal, LocalQueue int
+	LocalWait            time.Duration
 	// CloudDown — облако маршрута недоступно дольше минуты или снова отвечает
 	// (down.go). Зовётся по ходу запроса и возвращаться должна сразу. nil — не
 	// говорить.
@@ -227,6 +236,9 @@ type Gateway struct {
 	privacy *privacy
 	// clouds — отвечают ли облака маршрутов (down.go).
 	clouds *clouds
+	// memory — какие разговоры остаются у своей модели, на диске (memory.go); nil — головы
+	// цепочки нет, и помнит о них только процесс.
+	memory *memory
 	// wire — соединения с моделями, облаком и своей (wire.go).
 	wire *wire
 	// args — чем личное в аргументах вызовов инструментов заменяется видом
@@ -257,6 +269,11 @@ type Gateway struct {
 	// (metrics.go).
 	slots chan struct{}
 	busy  busyState
+	// turns — очередь к каждой своей модели, по её адресу (turn.go); nil — без предела.
+	// fullTurns — строки журнала о тех, кому места не нашлось; stall — stallAfter.
+	turns     map[string]*turns
+	fullTurns quietLog
+	stall     time.Duration
 	// strangers — строки журнала о тех, кого шлюз не знает, turnedAway — о тех, кого
 	// знает и не пускает: чужие своих не прячут (busy.go).
 	strangers, turnedAway quietLog
@@ -370,6 +387,15 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		return nil, errors.New("llmgate: max requests is negative")
 	}
 	switch {
+	case cfg.MaxLocal < 0 || cfg.LocalQueue < 0 || cfg.LocalWait < 0:
+		return nil, errors.New("llmgate: the limit of requests to the office's own model is negative")
+	case cfg.MaxLocal == 0 && (cfg.LocalQueue != 0 || cfg.LocalWait != 0):
+		return nil, errors.New("llmgate: a queue to the office's own model needs its limit of requests: without it nobody waits")
+	case cfg.MaxLocal > 0:
+		cfg.LocalQueue = cmp.Or(cfg.LocalQueue, LocalQueuePerPlace*cfg.MaxLocal)
+		cfg.LocalWait = cmp.Or(cfg.LocalWait, DefaultLocalWait)
+	}
+	switch {
 	case cfg.RotateBytes < 0:
 		return nil, errors.New("llmgate: rotate bytes is negative")
 	case cfg.RotateBytes > 0 && cfg.HeadPath == "":
@@ -413,6 +439,8 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		strangers:  quietLog{more: "from senders the gateway does not know were refused or served without a name"},
 		turnedAway: quietLog{more: "of senders the gateway knows were refused"},
 		badGroups:  quietLog{more: "named groups that are not taken"},
+		fullTurns:  quietLog{more: "to the office's own model were refused, for it is busy"},
+		stall:      stallAfter,
 	}
 	g.chat = chatLanguages[cfg.ChatLanguage]
 	if g.agentWords = g.chat; g.agentWords == nil {
@@ -426,6 +454,15 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	}
 	if cfg.MaxRequests > 0 {
 		g.slots = make(chan struct{}, cfg.MaxRequests)
+	}
+	if servers := ownServers(cfg.Routes); cfg.MaxLocal > 0 && len(servers) > 0 {
+		g.turns = map[string]*turns{}
+		for _, s := range servers {
+			g.turns[s] = newTurns(cfg.MaxLocal, cfg.LocalQueue)
+		}
+		for i := range g.stats.turns {
+			g.stats.turns[i] = metrics.NewBuckets(metrics.Seconds)
+		}
 	}
 	var names []string
 	for i := range cfg.Routes {
@@ -452,6 +489,13 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		return nil, err
 	}
 	g.clouds = newClouds(cfg.Routes)
+	if cfg.HeadPath != "" {
+		of := map[string]*sticky{markDown: g.clouds.talks}
+		if g.privacy != nil {
+			of[markPrivate] = g.privacy.sticky
+		}
+		g.memory = openMemory(cfg.HeadPath+".talks", log, cfg.Now(), of)
+	}
 	g.wire = newWire(cfg.Transport, log)
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
@@ -751,6 +795,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.refuseWithheld(w, ex, rb, who, hid)
 		return
 	}
+	free, ok := g.turn(w, r, &t, ex, who)
+	if !ok { // своя модель занята
+		g.counts.undo(took, user, t.route.Path)
+		return
+	}
+	defer free()
+	rb.Waited = ex.waited.Milliseconds()
 	if !g.admit(w, ex, rb) {
 		g.counts.undo(took, user, t.route.Path)
 		return
@@ -812,6 +863,9 @@ func (g *Gateway) pass(w http.ResponseWriter, r *http.Request, t *target, ex *ex
 	// Исход ложится и тогда, когда передача оборвалась паникой (ReverseProxy
 	// так обрывает соединение клиента, если поток ответа порвался).
 	defer ex.finish()
+	if ex.placed {
+		w = &taking{w, http.NewResponseController(w), g.stall}
+	}
 	for {
 		attempt, done := ex.limit(ctx)
 		out := r.Clone(attempt)
@@ -1419,6 +1473,9 @@ type exchange struct {
 	// down — запрос ушёл к локальной модели, потому что облако маршрута
 	// недоступно (down.go); nil — нет.
 	down *DownNote
+	// placed — запрос держит место у своей модели, waited — сколько его ждал (turn.go).
+	placed bool
+	waited time.Duration
 	// again — облако не ответило, и почему: клиенту об этом не сказано, дальше
 	// решает pass (маршрут с when_down); misses — сколько раз так вышло, missed —
 	// когда первый (unsaid).
@@ -1535,6 +1592,7 @@ func (ex *exchange) record(now time.Time) {
 	if ex.status == 0 && rb.Error == "" {
 		rb.Error = "no-response"
 	}
+	first := time.Duration(-1) // сколько человек ждал начала ответа; меньше нуля — неизвестно
 	values := ex.echo
 	if ex.scan != nil {
 		values = ex.scan.echo
@@ -1555,6 +1613,11 @@ func (ex *exchange) record(now time.Time) {
 		rb.Complete = w.complete
 		rb.Unparsed = w.unparsed
 		rb.Note = ex.noted.Load()
+		if !w.first.IsZero() {
+			ms := w.first.Sub(ex.start).Milliseconds()
+			rb.First = &ms
+			first = w.first.Sub(ex.came)
+		}
 		if ex.labels != nil {
 			rb.Restored = ex.labels.back.Load()
 		}
@@ -1565,13 +1628,13 @@ func (ex *exchange) record(now time.Time) {
 	g.outcome(ex, now, rb)
 	switch { // как в квитанции: один исход, сколько бы раз модель ни спросили
 	case ex.status != 0:
-		g.stats.answered(ex.route, ex.to, ex.api, ex.status, rb.Usage, now.Sub(ex.came))
+		g.stats.answered(ex.route, ex.to, ex.api, ex.status, rb.Usage, first, now.Sub(ex.came))
 	case ex.failure == outcomeUnreachable, ex.failure == outcomeBrokeOff:
 		g.stats.add(&g.stats.upstream, ex.route)
 	}
 	found := maxCounts(ex.asked, rb.Exposed)
 	g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
-		"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "labelled", reasons(ex.labelled), "exposed", reasons(found), "task", ex.task, "down", ex.down.Reason(),
+		"ms", rb.Millis, "waited_ms", ex.waited.Milliseconds(), "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "labelled", reasons(ex.labelled), "exposed", reasons(found), "task", ex.task, "down", ex.down.Reason(),
 		"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
 	if len(ex.labelled) > 0 && ex.left {
 		for _, f := range ex.labelled {
@@ -1613,7 +1676,11 @@ type watched struct {
 func (b *watched) Read(p []byte) (int, error) {
 	n, err := b.rc.Read(p)
 	if n > 0 {
-		b.ex.watch.write(p[:n])
+		w := b.ex.watch
+		w.write(p[:n])
+		if w.spoke && w.first.IsZero() {
+			w.first = b.ex.g.cfg.Now()
+		}
 		b.ex.look()
 	}
 	if err == io.EOF {
@@ -1690,6 +1757,9 @@ type requestBody struct {
 	// Down — запрос ушёл к локальной модели, потому что облако маршрута
 	// недоступно (down.go): почему и какую попытку он сменил.
 	Down *DownNote `json:"down,omitempty"`
+	// Waited — сколько запрос ждал своей очереди к своей модели, мс (turn.go): время
+	// квитанции — когда он пришёл, а ушёл он настолько позже.
+	Waited int64 `json:"waited_ms,omitempty"`
 	// Task — служебный запрос чата (класс из X-OpenWebUI-Task у запроса
 	// доверенной службы: заголовок разговора, метки, продолжения) ушёл к
 	// локальной модели маршрута, а не к его модели, и в счёт предела не шёл
@@ -1753,8 +1823,11 @@ type responseBody struct {
 	Bytes     int64         `json:"bytes"`
 	SHA256    string        `json:"sha256,omitempty"`
 	Millis    int64         `json:"ms"`
-	Complete  bool          `json:"complete"`           // ответ дошёл до конца
-	Unparsed  bool          `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
+	// First — от запроса до первого куска ответа, мс: слова, размышления или вызова
+	// инструмента. Нет — ответ пришёл не потоком, не разобран или до него не дошло.
+	First    *int64 `json:"first_ms,omitempty"`
+	Complete bool   `json:"complete"`           // ответ дошёл до конца
+	Unparsed bool   `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
 	// Tries — сколько раз шлюз спросил модель, когда больше одного: облако не
 	// отвечало (down.go) или соединение оборвалось под запросом (wire.go).
 	// Остальное — об исходе последней попытки.

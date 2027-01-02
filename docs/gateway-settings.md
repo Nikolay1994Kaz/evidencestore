@@ -55,6 +55,7 @@ The gateway reads one JSON file, named with `-config`. Without `-config` it take
    private: fingerprints /etc/evidencestore/esgate/fingerprints.json: 1240 values of the company's lists, 1 template
    alerts about private data in the cloud (iin, card, secret, listed) -> slack, at most one in 60 minutes about a person and a kind; try them with -notify-test
    alerts about a model API that has not answered for a minute, and when it answers again -> slack
+   the office's own model gets 2 requests at once; 8 more wait up to 60 seconds for their turn: private ones first, then questions, then the titles and tags of the chat
    ```
 
    If it cannot, the check prints `error:` with everything it found wrong at once, and exits with 1.
@@ -134,6 +135,7 @@ A Linux server with the paths of the installer. Claude Code and Codex go to the 
 
   "max_requests": 256,
   "max_requests_per_person": 16,
+  "max_local_requests": 2,
 
   "receipts": "/var/lib/evidencestore/esgate/receipts/gate.jsonl",
   "key": "/var/lib/evidencestore/esgate/keys/gate.key",
@@ -331,16 +333,63 @@ The texts are in [The chat](chat.md). `install-chat.sh` writes all of these.
 
 The gateway has to be able to read the folders in `collector_spools`. How to set that up is in [Send the receipts to the store](gateway-receipts.md#send-the-receipts-to-the-store).
 
+### The file of conversations
+
+Some conversations stay with the office's own model: one that holds [something private](private-requests.md), and one of an agent that this model answered [while the cloud was down](llm-gateway.md#when-the-cloud-does-not-answer). The gateway keeps the list of them next to the head of its chain, in a file with the name of `head` and `.talks` at the end. So a restart does not send such a conversation to the cloud.
+
+- **It names nobody.** A line holds the time, the reason and a fingerprint (SHA-256) of the conversation.
+- **A line is on the disk in time**: for a private conversation before the request goes to the model, for one of an agent before the first word of the answer goes to the agent.
+- **It stays small.** The gateway drops what is over by itself: after `sticky_hours` for private conversations, after 30 days for those of an agent.
+- **If it cannot be written**, the gateway remembers such a conversation until the next restart, and the log says so. If it is deleted, the gateway knows no conversation of before its next start.
+- **The [backup of the server](backup.md) takes it** with the folder of the keys.
+
 ## Limits on requests
 
 | Setting | Type | Default | What it does |
 |---|---|---|---|
 | `max_requests` | number | `256` | How many requests to the models the gateway handles at once, 1 to 65536. A request counts from its body in memory to the end of its answer. One more gets `503` at once |
 | `max_requests_per_person` | number | `16`, or `max_requests` if that is lower | How many of them one person may have at once, 1 to `max_requests`. One more gets `429` at once |
+| `max_local_requests` | number | none: as many as come | How many requests the office's own model gets at once, 1 to `max_requests`. The rest wait for their turn: [The queue to your own model](#the-queue-to-your-own-model) |
+| `max_local_queue` | number | 4 for each of `max_local_requests` | How many requests may wait for it, 1 to 65536 |
+| `local_wait_seconds` | number | `60` | How long a request waits for its turn, 1 to 3600 |
 
-Both refusals carry `Retry-After: 5`, leave no receipt and are counted in one line of the log a minute. Claude Code and Codex repeat a request that got `503` by themselves.
+A refusal over the first two limits carries `Retry-After: 5`, leaves no receipt and is counted in one line of the log a minute. Claude Code and Codex repeat a request that got `503` by themselves.
 
 The limit for one person keeps the gateway open for the others. Without it, one person could take every place by opening connections and not reading the answers. Claude Code with subagents runs several requests at once: raise the limit if people get `429` in normal work.
+
+### The queue to your own model
+
+A model on your own server answers few requests at once. Ollama takes one at a time until you raise `OLLAMA_NUM_PARALLEL`. It queues the rest by itself, in the order they came and without knowing who asks. One agent with ten subagents then holds the model, and the question of a person whose data may not go to the cloud waits behind them.
+
+`max_local_requests` moves this queue into the gateway. Set it to the number of requests that the model server answers at once:
+
+| Model server | Where its number is | By default |
+|---|---|---|
+| Ollama | `OLLAMA_NUM_PARALLEL` | 1 |
+| vLLM | `--max-num-seqs` | depends on the version and the card. Take the number at which an answer is still fast enough |
+| llama-server | `--parallel` | depends on the version |
+
+The turn goes to:
+
+1. **private requests**, because they have nowhere else to go, and the conversations that hold something private. They go first one for each person: the second private request of the same person waits with the questions;
+2. **questions**: on a route to your own model, and those that a cloud on a route with `when_down` did not answer;
+3. **what the chat asks for itself** and nobody waits for: the title of a conversation, its tags, the follow-up questions.
+
+Within each of them people take turns. The second request of a person waits until everybody else has had one, whoever came first.
+
+| What happens | What the client gets |
+|---|---|
+| A place is free, or the turn comes within `local_wait_seconds` | The answer. `waited_ms` in the [receipt](gateway-receipts.md) says how long the request waited |
+| The turn does not come in time | `503` with `Retry-After: 15`. Claude Code and Codex repeat the request by themselves, and a person in the chat reads that the model is busy |
+| The queue is full | The same, at once. Whoever is last in order gets it, even when they are waiting already: a private question pushes out the title of somebody's conversation |
+
+Such a refusal leaves no receipt, because the request went nowhere, and it does not count toward the `limit` of a [rule](rules.md). Only when a cloud was asked first and did not answer, that attempt stays in the journal and in the count. The log has a line about it, and [`esgate_refused_total{why="local-busy"}`](monitoring.md#the-gateway-for-ai-models) counts it.
+
+- **Keep the queue short.** With answers of 15 seconds, the fourth in the queue waits a minute. A person who waits longer has closed the page.
+- **The queue belongs to the address of the model**, not to a route. `localhost` and `127.0.0.1` are one address. Two models behind one LiteLLM share a queue.
+- **A waiting request counts** toward `max_requests` and `max_requests_per_person`.
+- **A client that takes nothing for a minute loses its place**: the gateway cuts the connection. This shows once the buffers of the network are full, after some megabytes. A shorter answer to a laptop that has been closed is written to its end first. A model that is silent cuts nobody off.
+- **Counting tokens** (`count_tokens`) does not wait.
 
 ### Fixed limits
 
@@ -354,7 +403,8 @@ These have no setting.
 | An idle connection | closed after 2 minutes |
 | A connection to a model API over which nothing comes | tried after 15 seconds, and closed if it is silent for 15 more. This holds for HTTP/2, which the cloud APIs speak |
 | How long a request of Claude Code or Codex waits for a cloud that does not answer, on a route with `when_down` | 20 seconds, then the local model answers |
-| How long the gateway remembers that such a conversation belongs to the local model | 30 days after its last answer there, but not after a restart |
+| How long the gateway remembers that such a conversation belongs to the local model | 30 days after its last answer there, [also after a restart](#the-file-of-conversations) |
+| How long a client may take nothing of an answer of the office's own model, with `max_local_requests` | 1 minute |
 | Time for the answers in flight at a stop | 30 seconds, then up to 5 seconds for their receipts |
 | Batches of [observation](observation.md) and events of the [browser extension](browser.md) | 4 at once, 2 of them from one person. A batch holds up to 32 MiB and 2,048 events, an event of the browser up to 8 MiB |
 | Requests without a valid token or access in the log | the first 20 a minute of senders that the gateway does not know, and as many of those it knows; then one line with the count |
@@ -453,6 +503,7 @@ Most answers come from the model API and pass as they are, errors too. When the 
 | 429 | `rate_limit_error` | The person has `max_requests_per_person` requests in flight | Wait for one to end, or raise the limit |
 | 502 | `api_error` | The gateway could not reach the model API, or the local model of a private request. On a route with `when_down` it says when neither of the two answers | Look at the address, the network and the log of the gateway |
 | 503 | `overloaded_error` | `max_requests` requests are in flight | The client repeats it. Raise the limit if it happens often |
+| 503 | `overloaded_error` | The office's own model is busy: the request did not get [its turn](#the-queue-to-your-own-model) | The client repeats it. If it happens often, the model is too slow for the office, or `max_local_requests` is lower than what it can answer at once |
 | 503 | `api_error` | The gateway could not write the receipt, so it did not forward the request | Look at the disk and at the log of the gateway |
 
 The gateway uses 403 and not 401 for its own refusals, because a client takes 401 for a refusal of its own sign-in. All of these answers but 502 and 503 carry `X-Should-Retry: false`, so that a client does not repeat them. The people of a chat get [other words](chat.md) when `chat_language` is set.

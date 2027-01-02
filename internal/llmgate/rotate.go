@@ -112,8 +112,12 @@ type tidyState struct {
 // Collectors отправил целиком, и называет в журнале те, что ждут дольше
 // tidyWait. Не прочитать состояние хоть одного сборщика — не удаляется
 // ничего. esgate зовёт Tidy раз в минуту; без сборщиков он только считает
-// повёрнутые файлы (показатель esgate_rotated_files).
+// повёрнутые файлы (показатель esgate_rotated_files). Заодно — файл разговоров, которые
+// остаются у своей модели (memory.go): лишнее из него уходит.
 func (g *Gateway) Tidy() {
+	if g.memory != nil {
+		g.memory.tidy(g.cfg.Now())
+	}
 	t := &g.tidy
 	t.mu.Lock()
 	defer t.mu.Unlock()

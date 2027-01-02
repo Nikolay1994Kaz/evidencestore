@@ -590,6 +590,8 @@
  "Токенов через кэш модели": "Tokens through the model's cache",
  " (сверх входа)": " (on top of the input)",
  " (в счёте входа)": " (counted in the input)",
+ "Ждал очереди к локальной модели, мс": "Waited for the local model, ms",
+ "Ответ начался через, мс": "The answer began after, ms",
  "Время ответа, мс": "Time of the answer, ms",
  "Статус": "Status",
  "Ошибка": "Error",

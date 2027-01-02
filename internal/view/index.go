@@ -185,7 +185,12 @@ type Entry struct {
 	// подсчёту клиента (только у запросов мимо шлюза).
 	CostMicros int64 `json:"cost_usd_micros,omitempty"`
 	Millis     int64 `json:"ms,omitempty"`
-	Complete   bool  `json:"complete,omitempty"`
+	// First — через сколько миллисекунд начался ответ, Waited — сколько из них запрос ждал
+	// своей очереди к локальной модели (llmgate, turn.go). Оба — от прихода запроса, как
+	// Millis; в столбцах базы их нет, карточка берёт их из квитанций.
+	First    int64 `json:"first_ms,omitempty"`
+	Waited   int64 `json:"waited_ms,omitempty"`
+	Complete bool  `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -1120,6 +1125,7 @@ type requestBody struct {
 	} `json:"private"`
 	Labelled []Find    `json:"labelled"`
 	Task     bool      `json:"task"`
+	Waited   int64     `json:"waited_ms"`
 	Down     *Down     `json:"down"`
 	Policy   *Policy   `json:"policy"`
 	Seen     *seenNote `json:"seen"`
@@ -1177,6 +1183,7 @@ type responseBody struct {
 		Cost       int64 `json:"cost_usd_micros"`
 	} `json:"usage"`
 	Millis   int64     `json:"ms"`
+	First    int64     `json:"first_ms"`
 	Complete bool      `json:"complete"`
 	Unparsed bool      `json:"unparsed"`
 	Bytes    int64     `json:"bytes"`

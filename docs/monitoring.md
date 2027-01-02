@@ -338,6 +338,10 @@ groups:
         expr: increase(esgate_refused_total{why="person"}[10m]) > 0 or (esgate_refused_total{why="person"} > 0 unless esgate_refused_total{why="person"} offset 10m)
         labels: {severity: warning}
         annotations: {summary: "One person has more requests at once than max_requests_per_person"}
+      - alert: OwnModelBusy
+        expr: increase(esgate_refused_total{why="local-busy"}[10m]) > 0 or (esgate_refused_total{why="local-busy"} > 0 unless esgate_refused_total{why="local-busy"} offset 10m)
+        labels: {severity: warning}
+        annotations: {summary: "The office's own model is busy: requests to it are refused"}
       - alert: ModelApiFails
         expr: increase(esgate_upstream_failures_total[10m]) > 0 or (esgate_upstream_failures_total > 0 unless esgate_upstream_failures_total offset 10m)
         labels: {severity: warning}
@@ -627,6 +631,7 @@ The page of [`esgate`](llm-gateway.md) counts requests and refusals, not people 
 | `increase(esgate_receipts_unwritten_total[10m]) > 0` | Receipts could not be written: a full or failing disk, or a chain head that cannot be saved. With `step="request"` the gateway refused the requests, and they did not leave. With `step="response"` answers came back without their receipt. It waits in memory (`esgate_response_receipts_owed`) until the file takes it | Free space on the disk, and read the reason in the log |
 | `increase(esgate_refused_total{why="busy"}[10m]) > 0` | Requests came over `max_requests`. The clients repeat them. When it happens often, the limit is too low for the office, or the models answer slowly | Raise the limit when the memory allows it ([Limits on requests](gateway-settings.md#limits-on-requests)) |
 | `increase(esgate_refused_total{why="person"}[10m]) > 0` | One person had more requests at once than `max_requests_per_person` | The log names the person. Raise the limit for heavy work, or ask why the places are held |
+| `increase(esgate_refused_total{why="local-busy"}[10m]) > 0` | The office's own model got more requests than it answers, and some did not get [their turn](gateway-settings.md#the-queue-to-your-own-model). The clients repeat them. Once in a while this is what the queue is for. When it happens every day, the model is too slow for the office | Look at the graph «The queue to your own model» on the page [Requests to models](graphs.md#what-the-pages-show): how many wait, and at what hours. Take a faster model, or raise what the model server answers at once together with `max_local_requests` |
 | `increase(esgate_upstream_failures_total[10m]) > 0` | A model API did not answer (label `route`): there was no connection, or it broke off before an answer | Check its address, the network and the API itself |
 | `esgate_cloud_down == 1` for 2 minutes | The model API of a route cannot be reached, or one of its models refuses one request after another (label `route`; the log of the gateway names the model). With [`when_down`](llm-gateway.md#when-the-cloud-does-not-answer) the office's own model answers meanwhile, and without it people get errors | Check the network of the server, then the status page of the provider. See that the office's own model bears the load |
 | `increase(esgate_private_to_cloud_total[10m]) > 0` | A request with private data went to a cloud model (label `kind`): on a route without a local model, past the gateway, or from the browser. A request whose connection broke off before an answer counts too, because it may have got there. A request with two kinds counts in both | The manager's page shows who sent it and what was found. `notify` in the settings of the gateway [tells a person by itself](gateway-settings.md#alerts) |
@@ -643,6 +648,10 @@ The other metrics:
 | `esgate_requests_total` | counter | Requests passed on to the models, by `route` and `to`: `cloud` or `local` |
 | `esgate_answers_total` | counter | Answers of the models, by `route`, `to` and `status`: the HTTP status, such as 200 or 429 |
 | `esgate_answer_seconds` | histogram | How long people waited for an answer, from the moment the request reached the gateway to the end of the answer, by `route` and `to`. The time that the gateway waited for a cloud that does not answer is in it. Only answers with the status 200, and none that came past the gateway: such a client tells about a whole turn of an agent |
+| `esgate_first_token_seconds` | histogram | How long people waited until the answer began, by `route` and `to`: from the moment the request reached the gateway to the first word, thought or call of a tool. This is the time by which people judge a model; `esgate_answer_seconds` grows with the length of the answer too. The same answers, but only those that come as a stream |
+| `esgate_local_in_flight`, `esgate_local_waiting` | gauge | Requests that the office's own model answers at the moment, and those that wait for [their turn](gateway-settings.md#the-queue-to-your-own-model), by `server`: its address. These two and the next two are there with `max_local_requests` only |
+| `esgate_local_limit` | gauge | `max_local_requests`, by `server` |
+| `esgate_local_wait_seconds` | histogram | How long a request waited for its turn, by `turn`: `private`, `question`, or `service` for what the chat asks for itself. A request that found a free place counts with its zero; one that got no turn is in `esgate_refused_total` |
 | `esgate_tokens_total` | counter | Tokens the models reported, by `route`, `to` and `kind`: `in` (read anew), `cache` (read from the model's cache or written to it), `out` (written). `in` and `cache` together are all that the model read |
 | `esgate_disk_free_bytes`, `esgate_disk_size_bytes` | gauge | Free space on the disk of the receipts, and its size |
 | `esgate_cloud_down` | gauge | 1 while the model API of the route, or one model of it, is [down](llm-gateway.md#what-counts-as-no-answer), 0 while it is not, by `route`. Every route to a cloud has it, with `when_down` and without. A route to the office's own model has none. After refusals it falls to 0 by itself when nobody has asked for 5 minutes |
@@ -663,6 +672,7 @@ A route marked `local` counts as `to="local"`. So does a service request of Open
 | `sender` | The request has no name or token that the gateway accepts |
 | `vouch` | A service that vouches for people named nobody whom the gateway lets in, or it came from another address |
 | `busy`, `person` | The request was over `max_requests` or `max_requests_per_person` |
+| `local-busy` | The office's own model is busy, and the request did not get [its turn](gateway-settings.md#the-queue-to-your-own-model): the queue was full, or the wait too long |
 | `body` | The body was too large or did not arrive |
 | `receipt` | The receipt of the request could not be written |
 | `rule`, `limit` | No [rule](rules.md) lets the person use the route, or the requests of the day are used up. These two leave receipts |
@@ -821,6 +831,7 @@ These are not in the metrics. If you collect the logs, set an alert on the texts
 | Delay of the collector behind PostgreSQL | 0.1–0.3 seconds |
 | `esgate_requests_in_flight` | Well below `esgate_requests_limit` |
 | `esgate_cloud_down` | 0. A 1 for some seconds is a break in the network |
+| `esgate_local_waiting` | 0 most of the time. If it does not come back to 0 in working hours, the office's own model is too slow for the office |
 | `esgate_rotated_files` | A few. The gateway looks once a minute and deletes what the collectors have sent |
 | `esview_receipts_not_intact`, `esview_action_receipts_not_intact`, `evidencestore_cosigner_refused`, `evidencestore_records_conflict_total` | 0 |
 

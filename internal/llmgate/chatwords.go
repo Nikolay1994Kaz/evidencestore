@@ -51,6 +51,10 @@ type chatWords struct {
 	// они человеку не открыты или чат до них не дошёл. noteShut, noteGone — то же о
 	// части баз, в конце ответа. Первое %s — какие.
 	agentShut, agentDown, noteShut, noteGone string
+	// busy — своя модель занята (turn.go): её и спрашивали; busyPrivate — к ней ушёл
+	// вопрос с личным, busyDown — вопрос, на который не отвечает облако. stopping — шлюз
+	// перезапускают, пока вопрос ждёт.
+	busy, busyPrivate, busyDown, stopping string
 }
 
 // chatLanguages — языки ChatLanguage.
@@ -65,18 +69,22 @@ var chatLanguages = map[string]*chatWords{
 			}
 			return "questions"
 		},
-		noRule:     "This model is not open to you. Choose another model or ask your administrator%s.",
-		account:    "Your chat account has no access to the AI. Ask your administrator%s.",
-		service:    "The chat cannot reach the AI right now. Tell your administrator%s.",
-		noteFound:  "— Answered by our own model: the conversation has what is not sent to the cloud (%s). To ask the cloud, start a new conversation without it.",
-		noteSticky: "— Answered by our own model: earlier in this conversation there was what is not sent to the cloud. To ask the cloud, start a new conversation.",
-		noteDown:   "— Answered by our own model: the cloud does not answer right now. Your next questions go to the cloud again as soon as it does.",
-		noteLabels: "— What is private (%s) did not go to the cloud: labels stood for it there, and the values were put into the answer here.",
-		withheld:   "The question was not sent: the conversation has what does not go to the cloud (%s). Start a new conversation without it. If this is a mistake, tell your administrator%s.",
-		agentShut:  "This assistant works with systems that are not open to you: %s. Choose another model or ask your administrator%s.",
-		agentDown:  "The assistant cannot reach its systems right now (%s), and it must not answer for them from memory. Try again in a few minutes. If that does not help, tell your administrator%s.",
-		noteShut:   "— Without %s: not open to you, so nothing in this answer comes from there.",
-		noteGone:   "— Without %s: no connection right now, so nothing in this answer comes from there.",
+		noRule:      "This model is not open to you. Choose another model or ask your administrator%s.",
+		account:     "Your chat account has no access to the AI. Ask your administrator%s.",
+		service:     "The chat cannot reach the AI right now. Tell your administrator%s.",
+		noteFound:   "— Answered by our own model: the conversation has what is not sent to the cloud (%s). To ask the cloud, start a new conversation without it.",
+		noteSticky:  "— Answered by our own model: earlier in this conversation there was what is not sent to the cloud. To ask the cloud, start a new conversation.",
+		noteDown:    "— Answered by our own model: the cloud does not answer right now. Your next questions go to the cloud again as soon as it does.",
+		noteLabels:  "— What is private (%s) did not go to the cloud: labels stood for it there, and the values were put into the answer here.",
+		withheld:    "The question was not sent: the conversation has what does not go to the cloud (%s). Start a new conversation without it. If this is a mistake, tell your administrator%s.",
+		agentShut:   "This assistant works with systems that are not open to you: %s. Choose another model or ask your administrator%s.",
+		agentDown:   "The assistant cannot reach its systems right now (%s), and it must not answer for them from memory. Try again in a few minutes. If that does not help, tell your administrator%s.",
+		noteShut:    "— Without %s: not open to you, so nothing in this answer comes from there.",
+		noteGone:    "— Without %s: no connection right now, so nothing in this answer comes from there.",
+		busy:        "Our own model is busy right now. Ask again in a minute.",
+		busyPrivate: "Only our own model may answer this: the conversation has what is not sent to the cloud. It is busy right now. Ask again in a minute.",
+		busyDown:    "The cloud does not answer right now, and our own model is busy. Ask again in a minute.",
+		stopping:    "The AI is being restarted. Ask again in a minute.",
 		kinds: map[string]string{
 			FindSecret: "a password or key", FindIIN: "an IIN", FindCard: "a card number", FindIBAN: "an account number",
 			FindPhone: "a phone number", FindDoc: "a passport number", FindEmail: "an email address",
@@ -102,6 +110,10 @@ var chatLanguages = map[string]*chatWords{
 		agentDown:       "Помощник сейчас не может подключиться к своим системам (%s), а отвечать за них по памяти он не должен. Попробуйте через несколько минут. Не поможет — сообщите администратору%s.",
 		noteShut:        "— Без %s: вам это не открыто, и данных оттуда в ответе нет.",
 		noteGone:        "— Без %s: связи сейчас нет, и данных оттуда в ответе нет.",
+		busy:            "Наша модель сейчас занята. Задайте вопрос ещё раз через минуту.",
+		busyPrivate:     "На это может ответить только наша модель: в разговоре есть то, что не отправляется в облако. Сейчас она занята. Задайте вопрос ещё раз через минуту.",
+		busyDown:        "Облако сейчас не отвечает, а наша модель занята. Задайте вопрос ещё раз через минуту.",
+		stopping:        "ИИ сейчас перезапускается. Задайте вопрос ещё раз через минуту.",
 		kinds: map[string]string{
 			FindSecret: "пароль или ключ", FindIIN: "ИИН", FindCard: "номер карты", FindIBAN: "номер счёта",
 			FindPhone: "номер телефона", FindDoc: "номер паспорта", FindEmail: "адрес почты",

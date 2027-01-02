@@ -94,6 +94,15 @@ The machine needs Docker.
         --cloud; a chat installed before this setting existed keeps it off
         until it is asked for. --no-local-when-down turns it off: a question
         to the cloud then gets an error until the cloud answers.
+  --local-requests N
+        how many requests the office's own model answers at once: 1 for Ollama,
+        unless OLLAMA_NUM_PARALLEL raises it. The others wait for their turn in
+        the gateway: what is private first, then the questions, then the titles
+        and tags that the chat writes for itself. Who finds the queue full or
+        has waited a minute reads that the model is busy. The limit is the
+        gateway's, so the agents of install-server.sh are in the same queue.
+        Without it the model gets everything that comes. The next runs keep it;
+        0 takes it off.
   --cloud-group NAME
         the group of Open WebUI whose people may ask the cloud ("cloud" by
         default): make a group of this name in the chat and put people in it.
@@ -268,6 +277,7 @@ while [ $# -gt 0 ]; do
 	--private-model) need "$@"; plan_args+=("private_model=$2"); shift 2 ;;
 	--local-when-down) plan_args+=("when_down=1"); shift ;;
 	--no-local-when-down) plan_args+=("when_down=0"); shift ;;
+	--local-requests) need "$@"; plan_args+=("local_requests=$2"); shift 2 ;;
 	--cloud-group)
 		need "$@"
 		# Пустое имя — не «всем»: так в чужом сценарии выглядит забытая переменная.
@@ -886,6 +896,9 @@ def plan(old_path, new_path, server_path, pairs):
     # План установки: записанное прошлым запуском, поверх — названное сейчас.
     p = load(old_path) if os.path.exists(old_path) else {}
     had_cloud = bool(p.get("cloud") and p.get("local_model"))
+    # Предел запросов к модели офиса — в настройках шлюза, один с install-server.sh: план
+    # держит только названное в этот раз.
+    p.pop("local_requests", None)
     lists = {}
     for pair in pairs:
         k, v = pair.split("=", 1)
@@ -947,6 +960,8 @@ def plan(old_path, new_path, server_path, pairs):
             bad("--local-model URL: the office's own model, such as http://127.0.0.1:11434 (Ollama). An office without one gives --cloud URL, a model in the cloud: labels stand there for what is private in a question")
         if "models" in lists or given & {"private_model", "when_down"}:
             bad("--model, --private-model and --local-when-down go with --local-model, the office's own model")
+        if "local_requests" in given:
+            bad("--local-requests goes with --local-model, the office's own model")
     elif "cloud_pictures" in given:
         bad("--cloud-pictures and --no-cloud-pictures go with the cloud alone, without --local-model: where the office has a model of its own, pictures go to the cloud as they are (docs/chat.md)")
     if p.get("embeddings_url") and not p.get("embeddings"):
@@ -957,6 +972,8 @@ def plan(old_path, new_path, server_path, pairs):
         p["embeddings_url"] = local_model(p.get("embeddings_url") or "http://127.0.0.1:11434", "--embeddings-url")
     if own:
         p["local_model"] = local_model(p["local_model"])
+    if "local_requests" in p:
+        number(p["local_requests"], "--local-requests", 0, 65536)
     if p.get("cloud"):
         u = urlsplit(p["cloud"])
         if u.scheme not in ("http", "https") or not u.hostname or u.query or u.fragment or u.username:
@@ -1229,6 +1246,13 @@ def gate(path, plan_path, rules_path, key_file, before_path, others_path, server
             cloud["labels"] = True
         routes.append(cloud)
     g["routes"] = routes
+    # Сколько запросов модель офиса отвечает разом, остальные ждут (max_local_requests; п.
+    # 171). Ноль или модели не стало ни у чата, ни у агентов — предела нет, а с ним и очереди.
+    if "local_requests" in p:
+        g["max_local_requests"] = int(p["local_requests"])
+    if not g.get("max_local_requests") or not any(r.get("private") or r.get("local") for r in routes):
+        for k in ("max_local_requests", "max_local_queue", "local_wait_seconds"):
+            g.pop(k, None)
     private = dict(g.get("private") or {})
     # Картинку шлюз не прочтёт, и на маршруте с метками она облаку не уходит, пока виды
     # находок не названы без вложений (attachment).
@@ -1287,6 +1311,11 @@ def gate(path, plan_path, rules_path, key_file, before_path, others_path, server
         g.pop("chat_steps", None)
     save(path, g)
     print(g["policy"])
+
+def at_once(path):
+    # Слова итога о пределе запросов к модели офиса; предела нет — пусто.
+    n = load(path).get("max_local_requests")
+    return "which gets %s, and the others wait for their turn" % ("one request at a time" if n == 1 else "%s requests at once" % n) if n else ""
 
 def gate_try(path, try_path, *pairs):
     # Настройки шлюза path для проверки до записи: файлы, которых на месте ещё нет или
@@ -1959,6 +1988,8 @@ elif cmd == "gate":
     gate(*a)
 elif cmd == "gate-try":
     gate_try(*a)
+elif cmd == "at-once":
+    print(at_once(*a))
 elif cmd == "env":
     env(*a)
 elif cmd == "first-admin":
@@ -2230,6 +2261,9 @@ if [ -e "$gate_waits" ] || ! cmp -s "$gate_conf" "$gate_new" || { [ "$rules_own"
 		sed "s|$gate_try|$gate_conf|g; s|$rules_new|$rules|g; s|${key_new:-$gate_key}|$gate_key|g; s/^/   /" "$tmp/check"
 		if grep -q 'unknown field "labels"' "$tmp/check"; then
 			die "$programs/esgate is older than this script and puts no labels in place of what is private: run install-server.sh of this release first. Nothing is changed, and nothing is restarted"
+		fi
+		if grep -q 'unknown field "max_local_requests"' "$tmp/check"; then
+			die "$programs/esgate is older than this script and has no queue to the office's own model (--local-requests): run install-server.sh of this release first. Nothing is changed, and nothing is restarted"
 		fi
 		die "the gateway would not start with the chat's routes and rules (the reason is above). Nothing is changed, and nothing is restarted"
 	fi
@@ -2758,6 +2792,8 @@ if [ -n "$own" ]; then
 	models_line="the office's own at $own"
 	shown=$(val models | paste -sd , - | sed 's/,/, /g')
 	[ -z "$shown" ] || models_line="$models_line (the chat shows $shown)"
+	at_once=$(python3 -I "$py" at-once "$gate_conf")
+	[ -z "$at_once" ] || models_line="$models_line, $at_once"
 fi
 # Страницы администратора в Open WebUI 0.14 — в Settings. Чья почта у того,
 # кто зарегистрировался сам, чат не проверяет (P-911): об этом — строкой рядом.

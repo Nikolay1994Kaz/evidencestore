@@ -83,6 +83,13 @@ The first run needs a certificate for the gateway and the page, one of three:
         answered stays with it to its end; a new one starts in the cloud
         again. Without this the agents get an error until the cloud answers.
         The next runs keep it; --no-local-when-down turns it off.
+  --local-requests N
+        how many requests the local model answers at once: 1 for Ollama, unless
+        OLLAMA_NUM_PARALLEL raises it. The others wait for their turn in the
+        gateway: what is private first, then the questions, then the titles the
+        chat writes for itself. A request that finds the queue full or has
+        waited a minute is told that the model is busy. Without this the local
+        model gets everything that comes. The next runs keep it; 0 takes it off.
   --term WORD
         a word of the company that makes a request private, at least 3
         letters; give it once for each word. These words take the place of
@@ -98,10 +105,10 @@ The first run needs a certificate for the gateway and the page, one of three:
         the folder with the programs; the folder of this script by default.
   --force
         write the settings anew, as this run names them: the local model, its
-        key, its model's name and --local-when-down are given again. The words
-        of --term given before, the chat's words and the servers install-mcp.sh
-        put on the page stay; the chat's routes come back with a run of
-        install-chat.sh.
+        key, its model's name, --local-when-down and --local-requests are given
+        again. The words of --term given before, the chat's words and the
+        servers install-mcp.sh put on the page stay; the chat's routes come back
+        with a run of install-chat.sh.
   --remove
         delete the services and the programs; the data and the users stay.
 
@@ -142,7 +149,7 @@ die() {
 }
 
 tls_cert="" tls_key="" manager="" local_model="" local_key="" private_model="" force=0 remove=0 no_term=0
-letsencrypt="" new_cert=0 when_down=""
+letsencrypt="" new_cert=0 when_down="" local_requests=""
 names=()
 gateway_port=8443 view_port=8096
 bin=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -161,6 +168,7 @@ while [ $# -gt 0 ]; do
 	--private-model) need "$@"; private_model=$2; shift 2 ;;
 	--local-when-down) when_down=1; shift ;;
 	--no-local-when-down) when_down=0; shift ;;
+	--local-requests) need "$@"; local_requests=$2; shift 2 ;;
 	--term) need "$@"; terms+=("$2"); shift 2 ;;
 	--no-term) no_term=1; shift ;;
 	--gateway-port) need "$@"; gateway_port=$2; shift 2 ;;
@@ -432,6 +440,19 @@ def with_when_down(g, on):
         else:
             r.pop("when_down", None)
 
+def own_model(routes):
+    # Хоть один маршрут ведёт к модели офиса: с личным или весь, как /local чата.
+    return any(r.get("private") or r.get("local") for r in routes or [])
+
+def with_requests(g, n):
+    # Сколько запросов модель офиса отвечает разом, остальные ждут в шлюзе
+    # (max_local_requests; DECISIONS, п. 171). Ноль — без предела: очереди тогда нет,
+    # и её размер со сроком ни к чему.
+    for k in ("max_local_requests", "max_local_queue", "local_wait_seconds") if n == 0 else ():
+        g.pop(k, None)
+    if n:
+        g["max_local_requests"] = n
+
 def adopt_terms(gate_path, state_path):
     # server-terms.json ещё нет: установка старше него, или первая. Чьи слова
     # уже стоят в настройках шлюза, неизвестно — прежние установщики писали
@@ -517,6 +538,8 @@ def private_line(path):
         line += ". While the cloud does not answer, the rest goes there too on %s" % ", ".join(down)
     else:
         line += ". While the cloud does not answer, the rest gets an error (--local-when-down sends it there too)"
+    if conf.get("max_local_requests"):
+        line += ". It gets %s, and the others wait for their turn, what is private first" % ("one request at a time" if conf["max_local_requests"] == 1 else "%s requests at once" % conf["max_local_requests"])
     if off:
         line += ". %s: %s" % ("Marked, NOT stopped" if marks else "NOT checked", ", ".join(off))
     return line
@@ -708,6 +731,8 @@ elif cmd == "check-model":
     model_check(sys.argv[2], sys.argv[3], sys.argv[4])
 elif cmd == "has-local":
     sys.exit(0 if any(r.get("private") for r in agents(state(sys.argv[2]).get("routes") or [])) else 1)
+elif cmd == "has-own":
+    sys.exit(0 if own_model(state(sys.argv[2]).get("routes")) else 1)
 elif cmd == "private-line":
     print(private_line(sys.argv[2]))
 elif cmd == "reach":
@@ -721,8 +746,8 @@ elif cmd == "check-terms":
 elif cmd == "adopt-terms":
     adopt_terms(sys.argv[2], sys.argv[3])
 elif cmd == "gate":
-    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model, state_path, chat_path, clear, when_down = sys.argv[2:17]
-    terms = sys.argv[17:]
+    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model, state_path, chat_path, clear, when_down, requests = sys.argv[2:18]
+    terms = sys.argv[18:]
     if fresh == "1":
         g = {"listen": listen, "tls_cert": cert, "tls_key": tlskey, "users_file": users,
              "receipts": receipts, "key": key, "metrics_listen": "127.0.0.1:9466"}
@@ -732,6 +757,8 @@ elif cmd == "gate":
         with_local(g, base, key_file, terms, clear == "1", model, state_path, chat_path)
     if when_down:
         with_when_down(g, when_down == "1")
+    if requests:
+        with_requests(g, int(requests))
     save(path, g)
 elif cmd == "view":
     path, listen, cert, tlskey, users, mask, pub, view_log = sys.argv[2:10]
@@ -829,6 +856,16 @@ fi
 # записанной прошлым запуском (--force пишет настройки заново, без неё).
 if [ "$when_down" = 1 ] && [ -z "$base" ] && { [ "$force" -eq 1 ] || ! python3 -I "$py" has-local "$gate_conf"; }; then
 	die "--local-when-down goes with a local model: name it with --local-model (and --private-model)"
+fi
+# Предел запросов к модели офиса: и маршрутов агентов, и чата.
+if [ -n "$local_requests" ]; then
+	case $local_requests in
+	*[!0-9]* | ??????*) die "--local-requests $local_requests: how many requests the local model answers at once, such as 1; 0 takes the limit off" ;;
+	esac
+	local_requests=$((10#$local_requests))
+	if [ "$local_requests" -gt 0 ] && [ -z "$base" ] && { [ "$force" -eq 1 ] || ! python3 -I "$py" has-own "$gate_conf"; }; then
+		die "--local-requests goes with a local model: name it with --local-model (and --private-model)"
+	fi
 fi
 # Слова — до остановки служб: слово, которого шлюз не примет, — отказ, пока
 # ничего не тронуто (P-874).
@@ -1003,15 +1040,20 @@ if [ ! -e "$etc/server-terms.json" ]; then
 fi
 fresh=0
 if [ "$force" -eq 1 ] || [ ! -e "$gate_conf" ]; then fresh=1; fi
-if [ "$fresh" -eq 1 ] || [ -n "$base" ] || [ -n "$when_down" ]; then
+if [ "$fresh" -eq 1 ] || [ -n "$base" ] || [ -n "$when_down" ] || [ -n "$local_requests" ]; then
 	[ -e "$gate_conf" ] || install -o root -g esgate -m 0640 /dev/null "$gate_conf"
 	python3 -I "$py" gate "$gate_conf" "$fresh" "0.0.0.0:$gateway_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
-		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" "$etc/server-terms.json" "$etc/chat/chat.json" "$no_term" "$when_down" ${terms[@]+"${terms[@]}"}
+		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" "$etc/server-terms.json" "$etc/chat/chat.json" "$no_term" "$when_down" "$local_requests" ${terms[@]+"${terms[@]}"}
 	if [ "$fresh" -eq 1 ]; then say "the gateway's settings $gate_conf"; fi
 	if [ -n "$base" ]; then say "private requests go to the local model at $base${private_model:+ as $private_model} (routes and private of $gate_conf)"; fi
 	case $when_down in
 	1) say "while the cloud does not answer, the agents' other requests go to the local model too (when_down in $gate_conf)" ;;
 	0) say "while the cloud does not answer, the agents get an error (no when_down in $gate_conf)" ;;
+	esac
+	case $local_requests in
+	"") ;;
+	0) say "the local model gets every request that comes (no max_local_requests in $gate_conf)" ;;
+	*) say "the local model gets $local_requests at once, and the others wait for their turn (max_local_requests in $gate_conf)" ;;
 	esac
 fi
 

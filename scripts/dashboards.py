@@ -276,7 +276,8 @@ def refusals():
             ("busy", T("too many requests at once", "слишком много запросов сразу")), ("person", T("one person sent too many at once", "слишком много сразу от одного")),
             ("body", T("the request is too large or broken", "запрос слишком большой или оборван")), ("path", T("no such address", "нет такого адреса")),
             ("receipt", T("the receipt was not written", "квитанция не легла")), ("no-tools", T("the chat's assistant had no systems", "помощник чата без своих систем")),
-            ("private", T("private data that no label can stand for", "личное, которое меткой не закрыть"))]
+            ("private", T("private data that no label can stand for", "личное, которое меткой не закрыть")),
+            ("local-busy", T("your own model was busy", "своя модель была занята"))]
 
 
 def kinds():
@@ -430,6 +431,15 @@ def models():
                        [(answer("2.."), "ok"), (answer("5.."), "5xx"), (answer("4.."), "4xx"), ("sum(increase(esgate_upstream_failures_total{%s}[$__interval]))" % r, "none")],
                        [("ok", BLUE, T("answered", "ответила")), ("5xx", MAGENTA, T("broke (5xx)", "сломалась (5xx)")), ("4xx", YELLOW, T("refused (4xx)", "отказала (4xx)")), ("none", RED, T("no answer", "нет ответа"))],
                        bars=True, decimals=0)),
+        ]),
+        (9, [
+            (12, chart(T("How long until the answer begins", "Через сколько начинается ответ"), T("Until the first word, thought or call of a tool. Solid line: half of the answers began sooner. Dashed line: nine of ten. Only answers that come piece by piece.",
+                                                                                          "До первого слова, размышления или вызова инструмента. Сплошная линия: половина ответов началась раньше. Пунктир: девять из десяти. Только ответы, которые приходят по частям."),
+                       quantiles("esgate_first_token_seconds", "to", r), speed_series(), unit="s", calcs=["lastNotNull", "max"])),
+            (12, chart(T("The queue to your own model", "Очередь к своей модели"), T("How many requests it answers at once, how many wait for their turn, and how many it may get (max_local_requests). Empty when that limit is not set.",
+                                                                                "Сколько запросов она отвечает разом, сколько ждут своей очереди и сколько ей можно (max_local_requests). Пусто, если предел не задан.") + every,
+                       [("sum(max_over_time(esgate_local_in_flight[$__interval]))", "busy"), ("sum(max_over_time(esgate_local_waiting[$__interval]))", "waiting"), ("sum(esgate_local_limit)", "limit")],
+                       [("busy", AQUA, T("being answered", "отвечает")), ("waiting", ORANGE, T("waiting", "ждут")), ("limit", AQUA, T("may get at once", "можно разом"), DASH)], decimals=0, calcs=["lastNotNull", "max"])),
         ]),
         (8, [
             (12, chart(T("Tokens read", "Токенов прочитано"), T("Questions with the whole conversation, the files and what came from the model's cache.", "Вопросы со всей перепиской, файлами и тем, что взято из кэша модели."),

@@ -24,6 +24,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -143,6 +144,13 @@ type Config struct {
 	// Retry-After (P-652). По умолчанию 16 (не больше max_requests), от 1 до
 	// max_requests.
 	MaxRequestsPerPerson int `json:"max_requests_per_person"`
+	// MaxLocalRequests — сколько запросов разом шлюз шлёт одной своей модели;
+	// остальные ждут своей очереди, личное — первым (llmgate, turn.go; DECISIONS,
+	// п. 171). Нет — без предела. Сколько их может ждать — MaxLocalQueue (по умолчанию
+	// по четыре на место), сколько секунд — LocalWaitSeconds (60).
+	MaxLocalRequests int `json:"max_local_requests"`
+	MaxLocalQueue    int `json:"max_local_queue"`
+	LocalWaitSeconds int `json:"local_wait_seconds"`
 	// MetricsListen — адрес страницы /metrics в формате Prometheus, например
 	// "127.0.0.1:9466" (DECISIONS, п. 85). Пусто — страницы нет.
 	MetricsListen string `json:"metrics_listen"`
@@ -237,6 +245,7 @@ const (
 	// с агентами ведёт несколько запросов разом, но не все места шлюза.
 	defaultMaxPerPerson = 16
 	maxMaxRequests      = 65536
+	maxLocalWait        = 3600
 )
 
 func loadConfig(path string) (*Config, error) {
@@ -364,6 +373,7 @@ func loadConfig(path string) (*Config, error) {
 	case c.MaxRequestsPerPerson < 0 || c.MaxRequestsPerPerson > c.MaxRequests:
 		errs = append(errs, fmt.Errorf("max_requests_per_person %d: from 1 to max_requests (%d), how many requests to the models one person may have at once", c.MaxRequestsPerPerson, c.MaxRequests))
 	}
+	errs = append(errs, checkLocal(&c)...)
 	for i := range c.CollectorSpools {
 		if c.CollectorSpools[i] == "" {
 			errs = append(errs, fmt.Errorf("collector_spools[%d]: name the spool_dir of a collector that reads the receipts file", i))
@@ -405,6 +415,27 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &c, nil
+}
+
+// checkLocal — предел и очередь к своей модели; чего настройки не говорят, ставит
+// умолчание.
+func checkLocal(c *Config) (errs []error) {
+	switch {
+	case c.MaxLocalRequests < 0 || c.MaxLocalRequests > c.MaxRequests:
+		errs = append(errs, fmt.Errorf("max_local_requests %d: from 1 to max_requests (%d), how many requests the office's own model gets at once; 0 or nothing: as many as come", c.MaxLocalRequests, c.MaxRequests))
+	case c.MaxLocalRequests == 0 && (c.MaxLocalQueue != 0 || c.LocalWaitSeconds != 0):
+		errs = append(errs, errors.New("max_local_queue and local_wait_seconds need max_local_requests: without a limit no request waits for the office's own model"))
+	case c.MaxLocalRequests > 0:
+		c.MaxLocalQueue = cmp.Or(c.MaxLocalQueue, llmgate.LocalQueuePerPlace*c.MaxLocalRequests)
+		c.LocalWaitSeconds = cmp.Or(c.LocalWaitSeconds, int(llmgate.DefaultLocalWait/time.Second))
+	}
+	if c.MaxLocalQueue < 0 || c.MaxLocalQueue > maxMaxRequests {
+		errs = append(errs, fmt.Errorf("max_local_queue %d: from 1 to %d, how many requests may wait for the office's own model", c.MaxLocalQueue, maxMaxRequests))
+	}
+	if c.LocalWaitSeconds < 0 || c.LocalWaitSeconds > maxLocalWait {
+		errs = append(errs, fmt.Errorf("local_wait_seconds %d: from 1 to %d, how long a request waits for its turn at the office's own model", c.LocalWaitSeconds, maxLocalWait))
+	}
+	return errs
 }
 
 // parseRoutes — маршруты из настроек; нет их — обычные.
@@ -643,6 +674,9 @@ func main() {
 	if cfg.ChatNote && !privateUsed(cfg) && !labelsUsed(cfg) {
 		log.Warn(chatNoteUnusedNote, "config", *path)
 	}
+	if cfg.MaxLocalRequests > 0 && !localUsed(cfg) {
+		log.Warn(localUnusedNote, "config", *path)
+	}
 	if len(cfg.CollectorSpools) == 0 {
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
 	}
@@ -709,6 +743,19 @@ func privateUsed(cfg *Config) bool {
 // labelsUsed — хоть один маршрут ставит метки вместо личного.
 func labelsUsed(cfg *Config) bool {
 	return slices.ContainsFunc(cfg.routes, func(r llmgate.Route) bool { return r.Labels })
+}
+
+// localUsed — хоть один маршрут ведёт к своей модели: по личному или весь.
+func localUsed(cfg *Config) bool {
+	return slices.ContainsFunc(cfg.routes, func(r llmgate.Route) bool { return r.Local || r.Private != nil })
+}
+
+const localUnusedNote = `max_local_requests is set, but no route leads to a model of the office's own ("private" or "local" of a route): there is nothing to wait for`
+
+// localText — строка -check об очереди к своей модели (п. 171).
+func localText(cfg *Config) string {
+	return fmt.Sprintf("the office's own model gets %s at once; %d more wait up to %d seconds for their turn: private ones first, then questions, then the titles and tags of the chat",
+		count(cfg.MaxLocalRequests, "request"), cfg.MaxLocalQueue, cfg.LocalWaitSeconds)
 }
 
 // chatText — строки -check о словах сотруднику из чата (п. 109).
@@ -866,6 +913,13 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 	}
 	lines = append(lines, notifyText(cfg)...)
 	lines = append(lines, browserText(cfg)...)
+	if cfg.MaxLocalRequests > 0 {
+		if localUsed(cfg) {
+			lines = append(lines, localText(cfg))
+		} else {
+			log.Warn(localUnusedNote, "config", path)
+		}
+	}
 	if cfg.ChatNote && !privateUsed(cfg) && !labelsUsed(cfg) {
 		log.Warn(chatNoteUnusedNote, "config", path)
 	}
@@ -924,6 +978,7 @@ func gateConfig(cfg *Config, people *users.List, rules *policy.File, key ed25519
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
 		MaxText: cfg.MaxText, Tickets: cfg.Tickets, Private: cfg.private,
 		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools, MaxRequests: cfg.MaxRequests, MaxPerPerson: cfg.MaxRequestsPerPerson,
+		MaxLocal: cfg.MaxLocalRequests, LocalQueue: cfg.MaxLocalQueue, LocalWait: time.Duration(cfg.LocalWaitSeconds) * time.Second,
 		ChatLanguage: cfg.ChatLanguage, ChatContact: cfg.ChatContact, ChatNote: cfg.ChatNote, ChatAgents: cfg.ChatAgents, ChatSteps: cfg.chatSteps(),
 	}
 }
@@ -1043,7 +1098,7 @@ func serve(ctx context.Context, cfg *Config, ln net.Listener, cert *tlsreload.Ce
 		routes = append(routes, r.Path+" → "+r.Upstream.String())
 	}
 	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cert != nil, "routes", strings.Join(routes, ", "),
-		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "max_requests", cfg.MaxRequests, "max_requests_per_person", cfg.MaxRequestsPerPerson, "version", version.String("esgate"))
+		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "max_requests", cfg.MaxRequests, "max_requests_per_person", cfg.MaxRequestsPerPerson, "max_local_requests", cfg.MaxLocalRequests, "version", version.String("esgate"))
 	if cfg.MetricsListen != "" {
 		stopMetrics, addr, err := metrics.Listen(cfg.MetricsListen, raised.metrics(g.Metrics))
 		if err != nil {

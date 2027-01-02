@@ -1203,7 +1203,7 @@ async function showDetail(req) {
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
   kv("Токенов через кэш модели", d.tokens_cache ? num(d.tokens_cache) + (d.api === "anthropic" ? " (сверх входа)" : " (в счёте входа)") : "");
-  kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
+  kv("Ждал очереди к локальной модели, мс", d.waited_ms); kv("Ответ начался через, мс", d.first_ms); kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
   kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
   kv("Пометка в ответе", noteText(d));
   kv("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); kv("Номер запроса", d.req); kv("Примечание", d.note);

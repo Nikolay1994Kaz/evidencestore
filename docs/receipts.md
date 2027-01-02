@@ -99,6 +99,8 @@ The protected header holds these three members and no other:
 - A gateway that restarts goes on from its last line. If it starts over from `genesis`, the store shows a break, because receipts may have been lost in between.
 - Several gateway instances can write into one source. Each has a chain of its own under its own `gateway` name.
 
+`esgate` keeps one more file beside the head, `….talks`: [the conversations that stay with the office's own model](gateway-settings.md#the-file-of-conversations). It is not part of the chain.
+
 ### When to write a receipt
 
 Write the receipt before the step takes effect when the step is a promise. An intent goes to the disk (fsync) before the `COMMIT` of the database, and the outcome in a receipt after it. A receipt that is written after a dispute began is also received after it began, and the time-stamps show that.

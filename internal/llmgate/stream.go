@@ -22,6 +22,7 @@ import (
 	"hash"
 	"mime"
 	"strings"
+	"time"
 )
 
 const (
@@ -92,6 +93,12 @@ type watcher struct {
 	began    bool
 	complete bool // ответ дошёл до конца: поток — до message_stop, JSON — целиком
 	unparsed bool
+	// spoke — в потоке пришёл первый кусок самого ответа: слова, размышление или вызов
+	// инструмента; first — когда (watched.Read). began для этого рано: Chat Completions
+	// начинает с куска, в котором одна роль, и чужой сервер вправе послать его раньше,
+	// чем модель взялась за вопрос.
+	spoke bool
+	first time.Time
 
 	// Поток событий: строка, которая ещё не кончилась, и данные события.
 	line      []byte
@@ -365,9 +372,9 @@ func (w *watcher) messagesEvent(data []byte) {
 	}
 }
 
-// begins — событие вида typ: начался ли им ответ. Первые события потока у
-// Anthropic и OpenAI говорят только, что запрос принят; за ними ещё может прийти
-// ошибка.
+// begins — событие вида typ: начался ли им ответ (began) и пришёл ли его первый кусок
+// (spoke). Первые события потока у Anthropic и OpenAI говорят только, что запрос
+// принят; за ними ещё может прийти ошибка.
 func (w *watcher) begins(typ string) {
 	switch typ {
 	case "message_start", "ping", "error",
@@ -375,6 +382,9 @@ func (w *watcher) begins(typ string) {
 	default:
 		w.began = true
 	}
+	// Событий, которых шлюз не знает, у чужих серверов хватает, поэтому ответ узнаётся по
+	// тому, что он есть: блок Anthropic, элемент Responses или кусок любого из них.
+	w.spoke = w.spoke || strings.HasPrefix(typ, "content_block_") || strings.HasPrefix(typ, "response.output_") || strings.HasSuffix(typ, ".delta")
 }
 
 // block — начался блок ответа Anthropic: текстовые блоки разделяются

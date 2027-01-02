@@ -282,6 +282,7 @@ Before the first step the installer checks what it can: the files it names, the 
 | `key_file` | The file with its key, one line |
 | `words` | The company's words that make a request private, at least 3 letters each |
 | `when_down` | `yes`: this model also answers [while the cloud does not](llm-gateway.md#when-the-cloud-does-not-answer), the agents and the chat. `no`: they get an error. Without the setting, a new chat has it and the agents do not |
+| `requests` | How many requests the model answers at once. The rest wait in [the queue of the gateway](gateway-settings.md#the-queue-to-your-own-model), private ones first. For Ollama it is `1` until you raise `OLLAMA_NUM_PARALLEL`. Without the setting the model gets them all |
 
 `[postgres NAME]`, a database
 
@@ -413,6 +414,7 @@ sudo ./install-server.sh --name gate.office.example --manager director \
 - A name the installed certificate does not have is refused before anything is touched; `--new-cert` with every `--name` makes a new certificate.
 - `--local-model`, `--private-model`, `--local-model-key` and `--term` write the private check into the settings ([Private requests](private-requests.md)). Given on a later run, they change that part and leave the rest. The script asks the model for its list first: a name that is not there is refused with the list.
 - `--local-when-down` lets that model answer the agents [while the cloud does not](llm-gateway.md#when-the-cloud-does-not-answer). The next runs keep it, and `--no-local-when-down` turns it off.
+- `--local-requests N` tells how many requests that model answers at once; the rest wait [for their turn](gateway-settings.md#the-queue-to-your-own-model). The next runs keep it, and `--local-requests 0` takes the limit off.
 - `--force` writes the settings anew, with the local model as this run names it. The words of the company, and the servers on the page, stay; the chat's routes come back with a run of `install-chat.sh`.
 - Before the services start, the script checks the settings as a start does and stops with the reason on the screen. Once they run, it asks the gateway for its certificate and checks it against every name.
 

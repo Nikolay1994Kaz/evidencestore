@@ -1,0 +1,142 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/view/"
+ ],
+ "run": "^Test(TimeToTheFirstPiece|NoFirstPiece|FirstPiece|Metrics|AnswerTimes|EnglishHasEveryWord)",
+ "note": "Сколько человек ждал начала ответа (DECISIONS, п. 169; internal/llmgate/stream.go, openai.go): что считается первым куском у каждого формата, по каким часам и откуда, квитанция, показатель и карточка страницы. Мутантам страницы в Postgres нужен ESVIEW_TEST_DSN.",
+ "mutations": [
+  {
+   "name": "F1 кусок с одной ролью — начало ответа",
+   "file": "internal/llmgate/openai.go",
+   "old": "d.Content != nil && *d.Content != \"\" || d.Refusal",
+   "new": "d.Content != nil || d.Refusal"
+  },
+  {
+   "name": "F2 размышление vLLM и LiteLLM — не начало",
+   "file": "internal/llmgate/openai.go",
+   "old": "argText(d.Thinking) != \"\" || ",
+   "new": ""
+  },
+  {
+   "name": "F3 размышление Ollama — не начало",
+   "file": "internal/llmgate/openai.go",
+   "old": " || argText(d.Reasoning) != \"\"",
+   "new": ""
+  },
+  {
+   "name": "F4 вызов инструмента — не начало",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\t\t\tlen(d.ToolCalls) > 0 || argText",
+   "new": "\t\t\t\targText"
+  },
+  {
+   "name": "F5 отказ словами — не начало",
+   "file": "internal/llmgate/openai.go",
+   "old": " || d.Refusal != nil && *d.Refusal != \"\" ||",
+   "new": " ||"
+  },
+  {
+   "name": "F6 блок Anthropic — не начало",
+   "file": "internal/llmgate/stream.go",
+   "old": "strings.HasPrefix(typ, \"content_block_\") || ",
+   "new": ""
+  },
+  {
+   "name": "F7 элемент Responses — не начало",
+   "file": "internal/llmgate/stream.go",
+   "old": "strings.HasPrefix(typ, \"response.output_\") || ",
+   "new": ""
+  },
+  {
+   "name": "F8 кусок незнакомого вида — не начало",
+   "file": "internal/llmgate/stream.go",
+   "old": " || strings.HasSuffix(typ, \".delta\")",
+   "new": ""
+  },
+  {
+   "name": "F9 первое событие потока — начало",
+   "file": "internal/llmgate/stream.go",
+   "old": "w.spoke = w.spoke || strings.HasPrefix(typ, \"content_block_\")",
+   "new": "w.spoke = w.spoke || typ != \"\" || strings.HasPrefix(typ, \"content_block_\")"
+  },
+  {
+   "name": "F10 время последнего куска, а не первого",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if w.spoke && w.first.IsZero() {",
+   "new": "if w.spoke {"
+  },
+  {
+   "name": "F11 время первого байта",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if w.spoke && w.first.IsZero() {",
+   "new": "if w.first.IsZero() {"
+  },
+  {
+   "name": "F12 время не по часам шлюза",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "w.first = b.ex.g.cfg.Now()",
+   "new": "w.first = time.Now()"
+  },
+  {
+   "name": "F13 в квитанции — время всего ответа",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "ms := w.first.Sub(ex.start).Milliseconds()",
+   "new": "ms := now.Sub(ex.start).Milliseconds()"
+  },
+  {
+   "name": "F14 в показателях начала нет",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tfirst = w.first.Sub(ex.came)\n",
+   "new": "\t\t\t_ = first\n"
+  },
+  {
+   "name": "F15 ожидание облака в начало не входит",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "first = w.first.Sub(ex.came)",
+   "new": "first = w.first.Sub(ex.start)"
+  },
+  {
+   "name": "F16 начало — в ряду всего ответа",
+   "file": "internal/llmgate/metrics.go",
+   "old": "timed(s.first, k, first)",
+   "new": "timed(s.took, k, first)"
+  },
+  {
+   "name": "F17 неизвестное время — тоже время",
+   "file": "internal/llmgate/metrics.go",
+   "old": "\tif d < 0 {\n\t\treturn\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "F18 начала нет — в квитанции ноль",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif !w.first.IsZero() {\n\t\t\tms :=",
+   "new": "\t\tif true {\n\t\t\tms :="
+  },
+  {
+   "name": "F19 страница начала не читает",
+   "file": "internal/view/read.go",
+   "old": "e.Stop, e.Millis, e.First, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.First, b.Complete",
+   "new": "e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete"
+  },
+  {
+   "name": "F20 страница очереди не читает",
+   "file": "internal/view/read.go",
+   "old": "e.Messages, e.Unparsed, e.Encoding, e.Waited = b.Messages, b.Unparsed, b.Encoding, b.Waited",
+   "new": "e.Messages, e.Unparsed, e.Encoding = b.Messages, b.Unparsed, b.Encoding"
+  },
+  {
+   "name": "F21 в карточке начала нет",
+   "file": "internal/view/ui/app.js",
+   "old": "kv(\"Ответ начался через, мс\", d.first_ms); ",
+   "new": ""
+  },
+  {
+   "name": "F22 в карточке очереди нет",
+   "file": "internal/view/ui/app.js",
+   "old": "kv(\"Ждал очереди к локальной модели, мс\", d.waited_ms); ",
+   "new": ""
+  }
+ ]
+}

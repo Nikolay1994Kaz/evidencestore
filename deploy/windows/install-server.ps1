@@ -33,9 +33,9 @@
   Run again, it updates the programs and keeps the key, the users file and
   the settings (-Force writes the settings anew and keeps the servers of
   install-mcp.ps1 on the page; -TlsCert and -TlsKey replace the certificate;
-  -LocalModel, -LocalModelKey, -LocalWhenDown and -Terms change only the local
-  model's part of the gateway's settings). -Remove deletes the services, the
-  firewall rules and the programs, and keeps the data.
+  -LocalModel, -LocalModelKey, -LocalWhenDown, -LocalRequests and -Terms change
+  only the local model's part of the gateway's settings). -Remove deletes the
+  services, the firewall rules and the programs, and keeps the data.
 
 .EXAMPLE
   .\install-server.ps1 -Name gate.office.example -Manager director
@@ -98,6 +98,13 @@ param(
     # until the cloud answers. Without it the settings stay as they are; new ones
     # have it off.
     [ValidateSet("", "on", "off")] [string] $LocalWhenDown = "",
+    # How many requests the local model answers at once: 1 for Ollama, unless
+    # OLLAMA_NUM_PARALLEL raises it. The others wait for their turn in the
+    # gateway, what is private first. A request that finds the queue full or has
+    # waited a minute is told that the model is busy. 0 takes the limit off.
+    # Without it the settings stay as they are; new ones have no limit, and the
+    # local model gets everything that comes.
+    [ValidateRange(-1, 65536)] [int] $LocalRequests = -1,
     # The company's words that make a request private: names of clients,
     # code names.
     [string[]] $Terms = @(),
@@ -411,6 +418,13 @@ if ($LocalWhenDown -eq "on" -and -not $local) {
         throw "-LocalWhenDown on goes with a local model: name it with -LocalModel (and -PrivateModel)"
     }
 }
+# Предел запросов к модели офиса — у всякого маршрута, который к ней ведёт.
+if ($LocalRequests -gt 0 -and -not $local) {
+    $was = if (-not $Force -and (Test-Path $gateConf)) { [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json } else { $null }
+    if (-not $was -or -not $was.PSObject.Properties["routes"] -or @($was.routes | Where-Object { (HasLocal $_) -or ($_.PSObject.Properties["local"] -and $_.local) }).Count -eq 0) {
+        throw "-LocalRequests goes with a local model: name it with -LocalModel (and -PrivateModel)"
+    }
+}
 
 # Набор сборщика: .tgz от add-collector или папка, распакованная из него.
 $source = ""
@@ -600,6 +614,16 @@ if ($LocalWhenDown) {
     }
     if ($LocalWhenDown -eq "on") { Say "while the cloud does not answer, the agents' other requests go to the local model too (when_down in $gateConf)" }
     else { Say "while the cloud does not answer, the agents get an error (no when_down in $gateConf)" }
+}
+if ($LocalRequests -ge 0) {
+    # Сколько запросов модель офиса отвечает разом, остальные ждут в шлюзе
+    # (max_local_requests; DECISIONS, п. 171). Ноль — без предела, а с ним и без очереди.
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    if ($LocalRequests -gt 0) { SetProp $g "max_local_requests" $LocalRequests }
+    else { foreach ($k in @("max_local_requests", "max_local_queue", "local_wait_seconds")) { $g.PSObject.Properties.Remove($k) } }
+    WriteJson $gateConf $g
+    if ($LocalRequests -gt 0) { Say "the local model gets $LocalRequests at once, and the others wait for their turn (max_local_requests in $gateConf)" }
+    else { Say "the local model gets every request that comes (no max_local_requests in $gateConf)" }
 }
 
 $pub = ([string](Run $esgate @("-config", $gateConf, "-pubkey") | Select-Object -Last 1)).Trim()

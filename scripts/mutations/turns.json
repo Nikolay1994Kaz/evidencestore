@@ -1,0 +1,310 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Turns|ServerOf|ThePrivateIsAnswered|TheOwnModel|TheCloudBreaks|APlaceAlways|TheGatewayStops|ABusyModel|AClientThatDoesNotRead|NoTurns|TurnSettings|ConfigMaxLocal|CheckNamesTheQueue)",
+ "note": "Очередь к своей модели (DECISIONS, п. 171; internal/llmgate/turn.go): кто первый, как чередуются люди, кого вытесняет полная очередь, кто ушёл и не дождался, отказ и его слова, квитанция, предел суток, клиент, который не читает, показатели, настройки и esgate -check. Не покрыто мутациями: ключи установщиков (scripts/linux-check.py, шаг 5b3, office-check.py, windows-check.ps1, windows-office.ps1) и слова в настоящем чате (scripts/chat-live.py, шаг 12а).",
+ "mutations": [
+  {
+   "name": "Q1 предела нет",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tif q.busy < q.places {",
+   "new": "\tif true {"
+  },
+  {
+   "name": "Q2 личное — как вопрос",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tcase ex.private != nil:\n\t\treturn turnPrivate\n\t}",
+   "new": "\t}"
+  },
+  {
+   "name": "Q3 заголовок — как вопрос",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tcase slices.Contains(unwatched, ex.class):\n\t\treturn turnService\n",
+   "new": "\tcase len(unwatched) == 0:\n\t\treturn turnService\n"
+  },
+  {
+   "name": "Q5 люди не чередуются",
+   "file": "internal/llmgate/turn.go",
+   "old": "return w.at < x.at || w.at == x.at && w.round < x.round",
+   "new": "return w.at < x.at"
+  },
+  {
+   "name": "Q6 субагенты с личным — все впереди",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tcase who.rank == turnPrivate && n > 0:\n",
+   "new": "\tcase who.rank == turnPrivate && n > 1000:\n"
+  },
+  {
+   "name": "Q7 личное того же человека не в счёт его вопроса",
+   "file": "internal/llmgate/turn.go",
+   "old": "\t\tn += q.has[comer{who.user, turnPrivate}]\n",
+   "new": "\t\t_ = n\n"
+  },
+  {
+   "name": "Q8 вопросы того же человека не в счёт его второго личного",
+   "file": "internal/llmgate/turn.go",
+   "old": "q.round + n + q.has[comer{who.user, turnQuestion}]",
+   "new": "q.round + n"
+  },
+  {
+   "name": "Q9 новый человек навёрстывает прошлое",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tq.round = max(q.round, w.round)\n",
+   "new": ""
+  },
+  {
+   "name": "Q10 полная очередь никого не отпускает",
+   "file": "internal/llmgate/turn.go",
+   "old": "if last := len(q.waiting) - 1; last >= q.room {",
+   "new": "if last := len(q.waiting) - 1; last > 1000 {"
+  },
+  {
+   "name": "Q11 отказ — тому, кто пришёл последним",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tif i >= q.room {",
+   "new": "\tif len(q.waiting) >= q.room || i >= q.room {"
+  },
+  {
+   "name": "Q12 ушедший числится в очереди",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tq.forget(w.comer)\n\treturn true\n",
+   "new": "\treturn true\n"
+  },
+  {
+   "name": "Q13 место ушедшего пропадает",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tq.done(w.comer)\n\treturn end\n}",
+   "new": "\treturn end\n}"
+  },
+  {
+   "name": "Q14 место его, а он получает отказ",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tcase end == turnLate:\n\t\treturn turnMine\n",
+   "new": ""
+  },
+  {
+   "name": "Q15 ждут без срока",
+   "file": "internal/llmgate/turn.go",
+   "old": "time.NewTimer(most)",
+   "new": "time.NewTimer(most + time.Hour)"
+  },
+  {
+   "name": "Q16 остановка шлюза ждёт всю очередь",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tcase <-life.Done():\n\t\tend = turnStop\n",
+   "new": "\tcase <-make(chan struct{}):\n\t\tend = turnStop\n"
+  },
+  {
+   "name": "Q17 клиент ушёл, а его место в очереди держится",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tcase <-ctx.Done():\n\t\tend = turnGone\n",
+   "new": "\tcase <-make(chan struct{}):\n\t\tend = turnGone\n"
+  },
+  {
+   "name": "Q18 место не возвращается",
+   "file": "internal/llmgate/turn.go",
+   "old": "return func() { q.done(mine) }, true",
+   "new": "return free, true"
+  },
+  {
+   "name": "Q19 подсчёт токенов стоит в очереди",
+   "file": "internal/llmgate/turn.go",
+   "old": "ex.path == countTokens || ",
+   "new": ""
+  },
+  {
+   "name": "Q20 личное ждёт у адреса облака",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tif ex.local() {\n\t\tat = t.route.Private\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "Q21 localhost — другой сервер",
+   "file": "internal/llmgate/turn.go",
+   "old": "host == \"localhost\" || ",
+   "new": ""
+  },
+  {
+   "name": "Q22 адрес без порта — другой сервер",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tif port == \"\" {\n",
+   "new": "\tif false {\n"
+  },
+  {
+   "name": "Q23 когда повторить — не сказано",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tw.Header().Set(\"Retry-After\", fmt.Sprint(localRetry))\n",
+   "new": ""
+  },
+  {
+   "name": "Q24 отказа в показателях нет",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tg.stats.add(&g.stats.refused, whyLocalBusy)\n",
+   "new": ""
+  },
+  {
+   "name": "Q25 сотруднику чата — слова для администратора",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tif g.chat == nil || who.via == \"\" {",
+   "new": "\tif true || g.chat == nil {"
+  },
+  {
+   "name": "Q26 агенту — слова для чата",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tif g.chat == nil || who.via == \"\" {",
+   "new": "\tif g.chat == nil {"
+  },
+  {
+   "name": "Q27 с личным: почему не облако — не сказано",
+   "file": "internal/llmgate/turn.go",
+   "old": "\t\tcase ex.private != nil:\n\t\t\treturn w.busyPrivate\n",
+   "new": ""
+  },
+  {
+   "name": "Q28 облака нет — в чате не сказано",
+   "file": "internal/llmgate/turn.go",
+   "old": "\t\tcase ex.down != nil:\n\t\t\treturn w.busyDown\n",
+   "new": ""
+  },
+  {
+   "name": "Q29 облака нет — агенту не сказано",
+   "file": "internal/llmgate/turn.go",
+   "old": "\t\tfull = \"the model API does not answer, and \" + full\n",
+   "new": "\t\t_ = full\n"
+  },
+  {
+   "name": "Q30 сколько ждал — в квитанции нет",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tdefer free()\n\trb.Waited = ex.waited.Milliseconds()\n",
+   "new": "\tdefer free()\n"
+  },
+  {
+   "name": "Q31 то же у ответа вместо облака",
+   "file": "internal/llmgate/down.go",
+   "old": "\tdefer free()\n\trb.Waited = ex.waited.Milliseconds()\n",
+   "new": "\tdefer free()\n"
+  },
+  {
+   "name": "Q32 отказ стоит вопроса из предела суток",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif !ok { // своя модель занята\n\t\tg.counts.undo(took, user, t.route.Path)\n",
+   "new": "\tif !ok { // своя модель занята\n"
+  },
+  {
+   "name": "Q33 ответ вместо облака — мимо очереди",
+   "file": "internal/llmgate/down.go",
+   "old": "\tfree, ok := g.turn(w, r, t, ex, who)\n\tif !ok { // и своя модель занята\n\t\treturn\n\t}\n\tdefer free()\n",
+   "new": ""
+  },
+  {
+   "name": "Q34 кто не читает, держит место",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif ex.placed {\n\t\tw = &taking{w, http.NewResponseController(w), g.stall}\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "Q35 срок идёт и пока модель молчит",
+   "file": "internal/llmgate/turn.go",
+   "old": "\tdefer func() { _ = t.rc.SetWriteDeadline(time.Time{}) }()\n",
+   "new": ""
+  },
+  {
+   "name": "Q36 у отправки срока нет",
+   "file": "internal/llmgate/turn.go",
+   "old": "func (t *taking) FlushError() error { return t.timed(t.rc.Flush) }",
+   "new": "func (t *taking) FlushError() error { return t.rc.Flush() }"
+  },
+  {
+   "name": "Q51 у записи срока нет",
+   "file": "internal/llmgate/turn.go",
+   "old": "\terr = t.timed(func() (err error) { n, err = t.ResponseWriter.Write(p); return err })\n\treturn n, err\n",
+   "new": "\treturn t.ResponseWriter.Write(p)\n"
+  },
+  {
+   "name": "Q37 запрос к поиску — служебный",
+   "file": "internal/llmgate/turn.go",
+   "old": "\"autocomplete_generation\"}",
+   "new": "\"autocomplete_generation\", \"query_generation\"}"
+  },
+  {
+   "name": "Q38 подсказки — вопрос",
+   "file": "internal/llmgate/turn.go",
+   "old": "\"follow_up_generation\", ",
+   "new": ""
+  },
+  {
+   "name": "Q39 показатели: ждущие и занятые перепутаны",
+   "file": "internal/llmgate/turn.go",
+   "old": "b, w := g.turns[server].load()",
+   "new": "w, b := g.turns[server].load()"
+  },
+  {
+   "name": "Q40 сколько ждали — всё в одной строке",
+   "file": "internal/llmgate/turn.go",
+   "old": "g.stats.turns[mine.rank].Observe",
+   "new": "g.stats.turns[turnQuestion].Observe"
+  },
+  {
+   "name": "Q41 очередь без предела — молча",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase cfg.MaxLocal == 0 && (cfg.LocalQueue != 0 || cfg.LocalWait != 0):\n",
+   "new": "\tcase cfg.MaxLocal < 0:\n"
+  },
+  {
+   "name": "Q42 сколько может ждать — не по числу мест",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "cmp.Or(cfg.LocalQueue, LocalQueuePerPlace*cfg.MaxLocal)",
+   "new": "cmp.Or(cfg.LocalQueue, LocalQueuePerPlace)"
+  },
+  {
+   "name": "Q43 маршрут local — мимо очереди",
+   "file": "internal/llmgate/turn.go",
+   "old": "if u == nil || u == r.Upstream && !r.Local {",
+   "new": "if u == nil || u == r.Upstream {"
+  },
+  {
+   "name": "Q44 настройка: предел больше max_requests",
+   "file": "cmd/esgate/main.go",
+   "old": "c.MaxLocalRequests < 0 || c.MaxLocalRequests > c.MaxRequests",
+   "new": "c.MaxLocalRequests < 0"
+  },
+  {
+   "name": "Q45 настройка: очередь без предела — молча",
+   "file": "cmd/esgate/main.go",
+   "old": "\tcase c.MaxLocalRequests == 0 && (c.MaxLocalQueue != 0 || c.LocalWaitSeconds != 0):\n",
+   "new": "\tcase c.MaxLocalRequests < 0:\n"
+  },
+  {
+   "name": "Q46 настройка: срок в часах",
+   "file": "cmd/esgate/main.go",
+   "old": "maxLocalWait        = 3600",
+   "new": "maxLocalWait        = 360000"
+  },
+  {
+   "name": "Q47 настройка до шлюза не доходит",
+   "file": "cmd/esgate/main.go",
+   "old": "LocalQueue: cfg.MaxLocalQueue, ",
+   "new": ""
+  },
+  {
+   "name": "Q48 -check об очереди молчит",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\t\tlines = append(lines, localText(cfg))\n",
+   "new": "\t\t\t_ = lines\n"
+  },
+  {
+   "name": "Q49 предел без своей модели — молча",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\t\tlog.Warn(localUnusedNote, \"config\", path)\n",
+   "new": "\t\t\t_ = path\n"
+  },
+  {
+   "name": "Q50 отрицательный предел",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase cfg.MaxLocal < 0 || cfg.LocalQueue < 0 || cfg.LocalWait < 0:\n",
+   "new": "\tcase cfg.LocalQueue < 0 || cfg.LocalWait < 0:\n"
+  }
+ ]
+}

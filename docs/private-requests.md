@@ -113,6 +113,7 @@ This works for Claude Code. Codex needs LiteLLM, because Ollama refuses its requ
 | **When does it stop?** | An agent asks for long answers, 32,000 tokens for Claude Code. With this limit a small model can write for half an hour. Set a limit of the model's own (`num_predict`), and let LiteLLM drop the limit of the agent |
 | **Does it take what the agent sends?** | A local model may refuse Claude Code's `thinking` with `400`. Let LiteLLM drop it too (`additional_drop_params`) |
 | **Can it do the work?** | A small model may not finish an agent's task. See [Limits](#limits) |
+| **How many requests does it answer at once?** | Ollama: one, until you raise `OLLAMA_NUM_PARALLEL`. Name this number in `max_local_requests`, and private requests go [first in the queue](gateway-settings.md#the-queue-to-your-own-model). Without it they wait behind everybody else's |
 
 The two example files already set the window, the limit and the dropped parameters. How long a local model took on one small card is in [Benchmarks](benchmarks.md#private-requests-on-the-offices-own-model). Before people rely on it, ask it one private question from each client that they use.
 
@@ -430,7 +431,7 @@ It names the person, the department, the program or the route, and the kinds. Fo
 | [The chat](chat.md#what-the-chats-people-are-told), with `chat_note` | The answer with a note under it: our own model answered, and why. The note names kinds, never values |
 | The same on a route with [labels](#labels-in-place-of-private-data) | The answer of the cloud with the real values in it, and a note: what did not go there |
 
-When the local model does not answer, the client shows an error with the status `502` and the text `the gateway could not reach the model API`. An error of the local model itself passes as it came.
+When the local model does not answer, the client shows an error with the status `502` and the text `the gateway could not reach the model API`. When it is [busy](gateway-settings.md#the-queue-to-your-own-model), the status is `503`, and the text says so. An error of the local model itself passes as it came.
 
 Tell the employees three things: which data stays in the office, that a private question gets its answer from another model, and that a new conversation without this data goes to the cloud again. [The chat](chat.md#tell-people-in-the-chat-itself) has a memo that you can adapt.
 
@@ -446,6 +447,7 @@ Tell the employees three things: which data stays in the office, that a private 
 | `400` from Ollama on every request of Codex | Ollama does not take the requests of Codex | Put LiteLLM in front |
 | The answer is made of pieces of the client's instructions | The request does not fit the window of the model, and Ollama cut it. The receipt keeps such an answer, with the person's account in it | Raise `num_ctx` |
 | One answer takes many minutes | The model has no limit on an answer, or it does not fit into the graphics card | Set `num_predict`. Look at `ollama ps` |
+| `503`, `the office's own model is busy` | More people ask it than it can answer | The client repeats the request. [The queue to your own model](gateway-settings.md#the-queue-to-your-own-model) says how long one waits |
 | Nothing private in the question, and the local model answers | Something private was earlier in the conversation. The page opens the request where it was | Start a new conversation |
 | Ordinary work goes to the local model all the time | The files that the agent reads hold passwords, keys or numbers that look like cards: see [Limits](#limits) | Take such values from the environment: `${DB_PASSWORD}` in a file is not a find |
 | A name from the list is not found | It is misspelled or shortened, or it is one word in lower case | Add the other spelling to the list |
@@ -458,7 +460,7 @@ Tell the employees three things: which data stays in the office, that a private 
 - **An agent that meets private data goes on with the local model, and is not told.** The rows of a database, a deal in the CRM or a file that the agent has read go with its next request. If one of them holds an IIN, that request and the rest of the conversation go to the local model, under the name of the model that the agent asked for. A small model may not finish the task. What the agent did before is in the receipts, and nothing is done twice. For work that has to touch such data, take a local model that can do it, or give the agent a view of the database or a [description](http.md#a-description) of the system that leaves these fields out.
 - **Ordinary things of a developer's day count as private** and move the conversation to the local model for `sticky_hours`: a connection string with a default password (`postgres://postgres:postgres@localhost`), a line `export …_API_KEY=…`, about one barcode (EAN-13) in ten with the prefixes 487, 460 or 400, which passes as a card number, and about one 12-digit time stamp in seventeen (`YYMMDDhhmmss`), which passes as an IIN.
 - **The check knows patterns, not meaning.** It does not look inside pictures, PDFs and archives, and it does not find a private fact told in plain words.
-- **Conversations are remembered in memory**, up to 100,000 of them. After a restart of the gateway, the next question of such a conversation goes to the cloud again, if there is nothing private in it. A client that names no session has no conversation to remember.
+- **The gateway remembers up to 100,000 conversations**, [after a restart too](gateway-settings.md#the-file-of-conversations). When there are more, it forgets the oldest one, and its next question goes to the cloud if there is nothing private in it. A client that names no session has no conversation to remember.
 - **The check takes memory**: about 9 times the body for plain text, and up to 40 times for text made of digits. See [Memory](gateway-settings.md#memory).
 
 ## See also

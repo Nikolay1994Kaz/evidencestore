@@ -275,6 +275,10 @@ func (w *watcher) chatEvent(data []byte) {
 				Content   *string    `json:"content"`
 				Refusal   *string    `json:"refusal"`
 				ToolCalls []chatCall `json:"tool_calls"`
+				// Размышление модели: так его зовут vLLM, DeepSeek и LiteLLM, а так —
+				// Ollama. В квитанцию оно не идёт, но ответ уже начался (spoke).
+				Thinking  json.RawMessage `json:"reasoning_content"`
+				Reasoning json.RawMessage `json:"reasoning"`
 			} `json:"delta"`
 			FinishReason *string `json:"finish_reason"`
 		} `json:"choices"`
@@ -296,6 +300,8 @@ func (w *watcher) chatEvent(data []byte) {
 			if d.Refusal != nil {
 				w.text.add(*d.Refusal)
 			}
+			w.spoke = w.spoke || d.Content != nil && *d.Content != "" || d.Refusal != nil && *d.Refusal != "" ||
+				len(d.ToolCalls) > 0 || argText(d.Thinking) != "" || argText(d.Reasoning) != ""
 			for _, tc := range d.ToolCalls {
 				// Имя — в первом куске вызова, аргументы — кусками по номеру
 				// вызова (index).

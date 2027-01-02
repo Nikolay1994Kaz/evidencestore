@@ -1179,7 +1179,7 @@ func (g *Gateway) closeTurn(t *telTurn, now time.Time) {
 	if status != 0 {
 		// Время не считается: это весь ход агента — десятки минут работы, а не
 		// ожидание ответа.
-		g.stats.answered(TelemetryRoute, "cloud", t.api, status, rb.Usage, -1)
+		g.stats.answered(TelemetryRoute, "cloud", t.api, status, rb.Usage, -1, -1)
 	}
 	ex := &exchange{g: g, req: t.req, user: t.user}
 	g.outcome(ex, now, rb)

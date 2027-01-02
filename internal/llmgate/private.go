@@ -42,7 +42,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf16"
@@ -1555,55 +1554,6 @@ func validIBAN(v string) bool {
 	return m == 1
 }
 
-// sticky — сеансы, ушедшие к локальной модели.
-type sticky struct {
-	mu   sync.Mutex
-	ttl  time.Duration
-	seen map[string]time.Time
-}
-
-const maxSticky = 100_000
-
-// defaultSticky — сколько помнить сеанс, когда настройки не говорят
-// (Private.Sticky).
-const defaultSticky = 24 * time.Hour
-
-func (s *sticky) has(session string, now time.Time) bool {
-	if session == "" {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	t, ok := s.seen[session]
-	return ok && now.Sub(t) < s.ttl
-}
-
-func (s *sticky) mark(session string, now time.Time) {
-	if session == "" {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.seen) >= maxSticky {
-		for k, t := range s.seen {
-			if now.Sub(t) >= s.ttl {
-				delete(s.seen, k)
-			}
-		}
-		if len(s.seen) >= maxSticky { // все свежие: самый старый уходит
-			var old string
-			var at time.Time
-			for k, t := range s.seen {
-				if old == "" || t.Before(at) {
-					old, at = k, t
-				}
-			}
-			delete(s.seen, old)
-		}
-	}
-	s.seen[session] = now
-}
-
 // privacy — проверка личного шлюза. labels — она же у маршрутов с метками: что в картинке
 // или файле, шлюзу не прочесть, и без слова администратора (Private.Finds) облаку они там
 // не уходят (labels.go).
@@ -1629,7 +1579,7 @@ func newPrivacy(p Private) (*privacy, error) {
 	if ttl == 0 {
 		ttl = defaultSticky
 	}
-	return &privacy{sc: sc, labels: labels, key: p.Key, sticky: &sticky{ttl: ttl, seen: map[string]time.Time{}}}, nil
+	return &privacy{sc: sc, labels: labels, key: p.Key, sticky: newSticky(ttl)}, nil
 }
 
 // of — проверка маршрута r.

@@ -310,7 +310,7 @@ func TestMetricsOfWhatAClientMakesUp(t *testing.T) {
 	}
 	var s stats
 	for range 3 {
-		s.answered("/cloud", "cloud", APIAnthropic, 200, &usageOut{In: 1<<63 - 1, Out: 1<<63 - 1}, time.Second)
+		s.answered("/cloud", "cloud", APIAnthropic, 200, &usageOut{In: 1<<63 - 1, Out: 1<<63 - 1}, time.Second, time.Second)
 	}
 	for k, n := range s.tokens {
 		if n != 3*maxTokens {

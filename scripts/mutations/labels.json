@@ -416,8 +416,8 @@
   {
    "name": "L69 причина отказа в метриках не названа",
    "file": "internal/llmgate/metrics.go",
-   "old": "whyRule, whyLimit, whyNoTools, whyPrivate}",
-   "new": "whyRule, whyLimit, whyNoTools}"
+   "old": "whyRule, whyLimit, whyNoTools, whyPrivate, whyLocalBusy}",
+   "new": "whyRule, whyLimit, whyNoTools, whyLocalBusy}"
   },
   {
    "name": "J2 правка захватывает двоеточие",
