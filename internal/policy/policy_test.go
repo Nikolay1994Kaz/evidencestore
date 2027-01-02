@@ -149,7 +149,7 @@ func TestParseErrors(t *testing.T) {
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "050/day"}`), `limit "050/day"`},
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "50/week"}`), `limit "50/week"`},
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "1000001/day"}`), `limit "1000001/day"`},
-		{rule(`{"service": "llm", "who": "*", "route": "/a", "private": "refuse"}`), `private "refuse": only "local"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "private": "refuse"}`), `private "refuse": "local" (what is found goes to the local model) or "labels"`},
 		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": 50}`), "cannot unmarshal number"},
 		{`{"groups": [{"name": "*", "people": ["x"]}], "rules": []}`, `groups[0]: name "*"`},
 		{`{"groups": [{"name": "a b", "people": ["x"]}], "rules": []}`, `groups[0]: name "a b"`},

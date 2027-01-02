@@ -221,7 +221,14 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	if e.Down = nil; b.Down != nil && b.Private == nil && !b.Task && !b.Local {
 		e.Route, e.Local, e.Down = "local", localDown, b.Down
 	}
-	if p := b.Private; p != nil {
+	e.Labelled, e.Withheld = "", false
+	if len(b.Labelled) > 0 {
+		e.Found = append([]Find(nil), b.Labelled...)
+		e.Labelled = kindsOf(e.Found)
+	}
+	if p := b.Private; p != nil && p.Refused {
+		e.Found, e.Withheld = p.Found, true
+	} else if p != nil {
 		e.Route = "local"
 		var why []string
 		for _, f := range p.Found {
@@ -287,7 +294,7 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.Answered, e.AnswerTime, e.Status, e.Error = true, r.Time, b.Status, b.Error
 	e.Answer, e.AnswerLen = b.Answer, len(b.Answer)
 	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete
-	e.AnswerUnparsed, e.AnswerBytes, e.AnswerNote = b.Unparsed, b.Bytes, b.Note
+	e.AnswerUnparsed, e.AnswerBytes, e.AnswerNote, e.Restored = b.Unparsed, b.Bytes, b.Note, b.Restored
 	e.TokensIn, e.TokensOut, e.TokensCache, e.CostMicros = 0, 0, 0, 0
 	if b.Usage != nil {
 		e.TokensIn, e.TokensOut, e.TokensCache, e.CostMicros = b.Usage.In, b.Usage.Out, b.Usage.CacheRead+b.Usage.CacheWrite, b.Usage.Cost

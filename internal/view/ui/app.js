@@ -97,7 +97,7 @@ function num(n) { return (n || 0).toLocaleString("ru-RU"); }
 // запроса нет. reasons — почему к локальной модели.
 // routeOf — куда ушёл запрос: local, cloud, refused — никуда, правила шлюза
 // его не пустили (п. 106), или "" — квитанции запроса нет.
-const routeOf = (e) => (e.error === "refused" || (e.policy && e.policy.refused) ? "refused" : e.route || "");
+const routeOf = (e) => (e.error === "refused" || e.withheld || (e.policy && e.policy.refused) ? "refused" : e.route || "");
 // ruleText — что решили правила шлюза о пропущенном запросе: «правило 1,
 // 12-й из 50 за сутки»; "" — шлюз без правил. Шаг задания из чата в счёт не идёт
 // (п. 157).
@@ -107,8 +107,10 @@ function ruleText(d) {
   if (p.uncounted) return "правило " + p.rule + ", шаг задания: в счёт " + p.limit + " за сутки не идёт";
   return "правило " + p.rule + (p.limit ? (p.count ? ", " + p.count + "-й из " + p.limit + " за сутки" : ", предел " + p.limit + " в сутки") : "");
 }
-// refusalText — почему правила не пустили запрос.
+// refusalText — почему шлюз не пустил запрос: правила или личное, которому некуда идти
+// (п. 163).
 function refusalText(d) {
+  if (d.withheld) return "Шлюз не отправил запрос: в разговоре есть то, что не уходит в облако и чего не закрыть меткой, а своей модели у этого маршрута нет. " + d.user + " видит в чате, что мешает.";
   const p = d.policy || {};
   const where = d.gate_route ? " на маршруте " + d.gate_route : "";
   if (p.refused === "limit") return "Шлюз не отправил запрос: " + d.user + " уже отправил за сутки столько запросов" + where + ", сколько позволяет правило " + p.rule + " (" + p.limit + "). Счёт начнётся заново в полночь по часам шлюза.";
@@ -125,12 +127,14 @@ function times(e, kind) {
 
 // withHidden — текст с плашками на месте меток шлюза [iin], [card]…: в
 // квитанции на этом месте стояло то, что проверка личного нашла и заменила.
-const HIDDEN = /\[(secret|iin|card|iban|phone|doc|email|marker|term|listed|template|attachment)\]/g;
+// Метка «[ИИН-1]» (п. 163) — другое: её вместо значения видело и само облако.
+const HIDDEN = /\[(?:(secret|iin|card|iban|phone|doc|email|marker|term|listed|template|attachment)|(?:ИИН|КАРТА|СЧЁТ|ТЕЛЕФОН|ПАСПОРТ|ПОЧТА|СЕКРЕТ|СЛОВО|ИМЯ|НОМЕР|IIN|CARD|ACCOUNT|PHONE|PASSPORT|EMAIL|SECRET|WORD|NAME|NUMBER)-\d{1,6}(?:\.\d{1,4})?)\]/g;
 function withHidden(parent, text) {
   let at = 0;
   for (const m of text.matchAll(HIDDEN)) {
     if (m.index > at) parent.append(text.slice(at, m.index));
-    parent.append(el("mark", { class: "hide", title: "скрыто шлюзом: " + kindLong(m[1]), text: "скрыто: " + kindShort(m[1]) }));
+    parent.append(m[1] ? el("mark", { class: "hide", title: "скрыто шлюзом: " + kindLong(m[1]), text: "скрыто: " + kindShort(m[1]) })
+      : el("mark", { class: "label", title: "метка: так шлюз назвал личное, которого облако не видело", text: m[0] }));
     at = m.index + m[0].length;
   }
   if (at < text.length) parent.append(text.slice(at));
@@ -418,7 +422,12 @@ function row(e) {
     for (const k of reasons(e)) rs.append(el("span", { class: "chip local", text: kindShort(k) + times(e, k) }));
     where.append(rs);
   }
-  if (route === "cloud" && finds(e).length) {
+  if (route === "cloud" && e.labelled) {
+    const rs = el("div", { class: "reasons" });
+    const title = neverLeft(e) ? "закрыто метками; " + errorOf(e).text : "закрыто метками: этого облако не видело";
+    for (const x of finds(e)) rs.append(el("span", { class: neverLeft(e) ? "chip" : "chip hid", title, text: kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "") }));
+    where.append(rs);
+  } else if (route === "cloud" && finds(e).length) {
     const rs = el("div", { class: "reasons" });
     const title = neverLeft(e) ? "нашлось в запросе; " + errorOf(e).text
       : mayHaveLeft(e) ? "нашлось в запросе; он мог уйти в облако: связь оборвалась до ответа"
@@ -519,7 +528,7 @@ const sizeOf = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " МБ" : n >
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.approval, e.sandbox, e.continues, e.seen_model, e.exposed, e.found, e.client, e.agent_id, e.owner, e.ticket, e.actions]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.approval, e.sandbox, e.continues, e.seen_model, e.exposed, e.labelled, e.restored, e.withheld, e.found, e.client, e.agent_id, e.owner, e.ticket, e.actions]);
 
 function renderAll() {
   const tb = $("rows");
@@ -732,14 +741,16 @@ function stepsLine(t, open) {
   if (went.local) box.append(el("span", { class: "badge local", text: "Локально: " + went.local + (why.size ? " · " + [...why].join(", ") : "") }));
   if (went.cloud) box.append(el("span", { class: "badge cloud", text: "Облако: " + went.cloud }));
   // Личное, которое ушло в облако с шагом, а не с вопросом: агент прочёл файл,
-  // и дальше оно едет в каждом запросе. Под вопросом без него оно не видно.
-  const leaked = new Set();
+  // и дальше оно едет в каждом запросе. Под вопросом без него оно не видно. Закрытое
+  // метками (п. 163) — отдельно: самих значений облако не видело.
+  const leaked = new Set(), hid = new Set();
   let sure = false; // хоть один такой шаг ушёл наверняка
   for (const e of t.steps) {
     if (routeOf(e) !== "cloud" || neverLeft(e) || !finds(e).length) continue;
-    for (const x of finds(e)) leaked.add(kindShort(x.kind));
-    sure = sure || !mayHaveLeft(e);
+    for (const x of finds(e)) (e.labelled ? hid : leaked).add(kindShort(x.kind));
+    sure = sure || !e.labelled && !mayHaveLeft(e);
   }
+  if (hid.size) box.append(el("span", { class: "chip hid", title: "нашлось в шагах агента; облако вместо этого видело метки", text: "закрыто метками: " + [...hid].join(", ") }));
   if (leaked.size) {
     box.append(el("span", {
       class: "chip seen", title: "нашлось в шагах агента; эти запросы " + (sure ? "ушли в облако" : "могли уйти в облако: связь оборвалась до ответа"),
@@ -747,7 +758,7 @@ function stepsLine(t, open) {
     }));
   }
   if (errors) box.append(el("span", { class: "badmark", text: "ошибок: " + errors }));
-  if (refused) box.append(el("span", { class: "badmark", text: "не пропущено правилами: " + refused }));
+  if (refused) box.append(el("span", { class: "badmark", text: "не пропущено шлюзом: " + refused }));
   if (cut) box.append(el("span", { class: "warnmark", text: "ответов оборвано: " + cut }));
   const cmds = shell.concat(rest);
   if (cmds.length) box.append(el("div", { class: "calls", title: cmds.join("\n"), text: "→ " + cmds.join("; ") }));
@@ -806,7 +817,7 @@ function fold() {
 function total() {
   const c = state.counts;
   if (!c) return null;
-  if (state.why) { const f = (state.route === "exposed" ? c.exposed_why || [] : c.why).find((x) => x.kind === state.why); return f ? f.n : 0; }
+  if (state.why) { const f = (state.route === "exposed" ? c.exposed_why || [] : state.route === "labelled" ? c.labelled_why || [] : c.why).find((x) => x.kind === state.why); return f ? f.n : 0; }
   if (state.route) return c[state.route];
   return null;
 }
@@ -823,7 +834,8 @@ function after() {
     who.append("Только один сеанс, сотрудник " + state.session.user + ".", clear);
   }
   if (state.route) {
-    const what = state.route === "cloud" ? "ушедшие в облако" : state.route === "refused" ? "не пропущенные правилами шлюза"
+    const what = state.route === "cloud" ? "ушедшие в облако" : state.route === "refused" ? "не пропущенные шлюзом"
+      : state.route === "labelled" ? "ушедшие в облако с метками вместо личного" + (state.why ? ": " + kindLong(state.why) : "")
       : state.route === "exposed" ? "ушедшие в облако с личным" + (state.why ? ": " + kindLong(state.why) : "")
       : state.why ? "ушедшие к локальной модели, причина — " + kindLong(state.why) : "ушедшие к локальной модели";
     const clear = el("button", { type: "button", class: "clear", text: "показать все" });
@@ -850,6 +862,8 @@ function renderRoutes(r) {
   bump("n-local", "r-local", r.local, prev ? prev.local : undefined);
   bump("n-refused", "r-refused", r.refused || 0, prev ? prev.refused || 0 : undefined);
   bump("n-exposed", "r-exposed", r.exposed || 0, prev ? prev.exposed || 0 : undefined);
+  bump("n-labelled", "r-labelled", r.labelled || 0, prev ? prev.labelled || 0 : undefined);
+  $("r-labelled").hidden = !r.labelled && state.route !== "labelled"; // метки ставит не всякий шлюз
   const all = r.cloud + r.local;
   // Ширина — свойством стиля (CSSOM): атрибут style запрещён CSP страницы.
   $("bar-cloud").style.width = all ? (100 * r.cloud / all).toFixed(1) + "%" : "0";
@@ -863,15 +877,20 @@ function renderRoutes(r) {
     b.onclick = () => pickWhy(f.kind);
     box.append(b);
   }
-  const out = $("exposed-chips");
-  out.textContent = "";
-  for (const f of r.exposed_why || []) {
-    const b = el("button", { type: "button", class: "chip seen", "data-kind": f.kind, title: kindLong(f.kind) + " — показать запросы, с которыми это ушло в облако" },
-      kindShort(f.kind) + " ", el("span", { class: "n", text: num(f.n) }));
-    b.onclick = () => pickWhy(f.kind, "exposed");
-    out.append(b);
+  for (const [name, list, look, title] of [
+    ["exposed", r.exposed_why, "seen", " — показать запросы, с которыми это ушло в облако"],
+    ["labelled", r.labelled_why, "hid", " — показать запросы, в которых это закрыто метками"],
+  ]) {
+    const out = $(name + "-chips");
+    out.textContent = "";
+    for (const f of list || []) {
+      const b = el("button", { type: "button", class: "chip " + look, "data-kind": f.kind, title: kindLong(f.kind) + title },
+        kindShort(f.kind) + " ", el("span", { class: "n", text: num(f.n) }));
+      b.onclick = () => pickWhy(f.kind, name);
+      out.append(b);
+    }
+    $(name + "-line").hidden = !(list || []).length;
   }
-  $("exposed-line").hidden = !(r.exposed_why || []).length;
   pressed();
 }
 
@@ -881,7 +900,8 @@ function pressed() {
   $("r-local").setAttribute("aria-pressed", String(state.route === "local" && !state.why));
   $("r-refused").setAttribute("aria-pressed", String(state.route === "refused"));
   $("r-exposed").setAttribute("aria-pressed", String(state.route === "exposed" && !state.why));
-  for (const [box, on] of [["why-chips", state.route !== "exposed"], ["exposed-chips", state.route === "exposed"]]) {
+  $("r-labelled").setAttribute("aria-pressed", String(state.route === "labelled" && !state.why));
+  for (const [box, on] of [["why-chips", state.route !== "exposed" && state.route !== "labelled"], ["exposed-chips", state.route === "exposed"], ["labelled-chips", state.route === "labelled"]]) {
     for (const b of $(box).querySelectorAll("button")) b.setAttribute("aria-pressed", String(on && state.why === b.dataset.kind));
   }
 }
@@ -1041,7 +1061,8 @@ function pickRoute(route) {
   refresh(true);
 }
 // pickWhy — причина из сводки: второе нажатие снимает отбор. route — local:
-// почему к локальной модели, exposed: какое личное ушло в облако.
+// почему к локальной модели, exposed: какое личное ушло в облако, labelled: какое
+// закрыто метками.
 function pickWhy(kind, route = "local") {
   if (state.why === kind && state.route === route) { state.why = ""; state.route = ""; } else { state.why = kind; state.route = route; }
   refresh(true);
@@ -1153,7 +1174,8 @@ async function showDetail(req) {
   }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
-  kv("Куда ушёл", routeOf(d) === "refused" ? (d.policy && d.policy.refused === "no-tools" ? "никуда: помощник остался без своих систем" : "никуда: не пропущен правилами шлюза")
+  kv("Куда ушёл", routeOf(d) === "refused" ? (d.withheld ? "никуда: в разговоре то, что не уходит в облако"
+    : d.policy && d.policy.refused === "no-tools" ? "никуда: помощник остался без своих систем" : "никуда: не пропущен правилами шлюза")
     : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
   if (solo()) kv("Программа", d.seen);
   else {
@@ -1178,7 +1200,7 @@ async function showDetail(req) {
   kv("Токенов через кэш модели", d.tokens_cache ? num(d.tokens_cache) + (d.api === "anthropic" ? " (сверх входа)" : " (в счёте входа)") : "");
   kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
   kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
-  kv("Пометка в ответе", d.answer_note ? "да: шлюз дописал сотруднику, что ответила своя модель; выше — ответ модели без пометки" : "");
+  kv("Пометка в ответе", noteText(d));
   kv("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); kv("Номер запроса", d.req); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);
@@ -1219,7 +1241,18 @@ const neverLeft = (e) => e.error === "upstream-unreachable" || e.error === "not-
 
 // mayHaveLeft — запрос начали отправлять, и связь оборвалась до ответа (P-1068): он
 // мог дойти. В счёт личного, ушедшего в облако, он идёт.
+// noteText — что шлюз дописал сотруднику под ответом (п. 109): кто ответил, что личного облако
+// не видело (п. 163) или к чему у помощника с базами не было доступа (п. 157).
+function noteText(d) {
+  if (!d.answer_note) return "";
+  const moved = routeOf(d) === "local" && !reasons(d).includes("route");
+  return "да: шлюз дописал сотруднику, " + (moved ? "что ответила своя модель" : d.labelled ? "что личное в облако не ушло" : "к каким системам у помощника не было доступа") + "; выше — ответ модели без пометки";
+}
+
 const mayHaveLeft = (e) => e.error === "upstream-broke-off";
+
+// foundText — что нашлось, коротко: «ИИН ×2, телефон».
+const foundText = (d) => finds(d).map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ");
 
 // NOT_LET — почему шлюз не пропустил запрос, коротко.
 const NOT_LET = { limit: "предел в сутки", "no-tools": "у помощника нет его систем" };
@@ -1227,6 +1260,7 @@ const NOT_LET = { limit: "предел в сутки", "no-tools": "у помо�
 // gateNote — что шлюз сделал с запросом, коротко: подпись под «шлюз».
 function gateNote(d) {
   const route = routeOf(d);
+  if (route === "refused" && d.withheld) return "не пропустил: нашёл " + (foundText(d) || "то, чего не прочесть");
   if (route === "refused") return "не пропустил: " + (own(NOT_LET, (d.policy || {}).refused) || "нет правила");
   if (d.seen) {
     const f = finds(d);
@@ -1234,6 +1268,7 @@ function gateNote(d) {
   }
   if (route === "cloud") {
     const f = finds(d);
+    if (d.labelled) return "пропустил" + (ruleText(d) ? ": " + ruleText(d) : "") + "; закрыл метками: " + foundText(d);
     return "пропустил" + (ruleText(d) ? ": " + ruleText(d) : "") + (f.length ? "; нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ") : "");
   }
   if (route !== "local") return "";
@@ -1307,6 +1342,7 @@ function whyOf(d) {
   const route = routeOf(d);
   if (route === "refused") {
     const box = el("div", { class: "why-box refused" }, el("p", { text: refusalText(d) }));
+    if (d.withheld) box.append(el("div", { class: "finds" }, ...(d.found || []).map((x) => el("span", { class: "chip", text: kindLong(x.kind) + (x.n > 1 ? " × " + x.n : "") }))));
     box.append(el("p", { text: "Текст ниже — что сотрудник пытался отправить; к модели он не ушёл." }));
     return box;
   }
@@ -1331,6 +1367,21 @@ function whyOf(d) {
     }
     return box;
   }
+  if (route === "cloud" && d.labelled && !neverLeft(d)) {
+    const box = el("div", { class: "why-box cloud" }, el("p", {
+      text: "Запрос ушёл в облако, а личное в нём шлюз закрыл метками, такими как [ИИН-1]: самих значений облако не видело. Закрыто в вопросе, в прошлых ходах разговора и в том, что прочитали инструменты:",
+    }));
+    const fs = el("div", { class: "finds" });
+    for (const x of finds(d)) {
+      const b = el("button", { type: "button", class: "chip hid", title: "показать все запросы, в которых это закрыто метками" }, kindLong(x.kind) + (x.n > 1 ? " × " + x.n : ""));
+      b.onclick = () => showWhy(x.kind, "labelled");
+      fs.append(b);
+    }
+    box.append(fs, el("p", { text: (d.restored ? "В ответ, который получил сотрудник, шлюз вернул настоящие значения: " + num(d.restored) + ". " : "") + "В тексте ниже — метки, как их видело облако: значений журнал не хранит." }));
+    if (mayHaveLeft(d)) box.append(el("p", { text: "Связь оборвалась до ответа: дошёл запрос или нет, шлюз не знает." }));
+    if (ruleText(d)) box.append(el("p", { text: "Пропустили правила шлюза: " + ruleText(d) + "." }));
+    return box;
+  }
   if (route === "cloud" && neverLeft(d)) {
     const lost = d.error === "upstream-unreachable";
     const f = finds(d), box = el("div", { class: "why-box cloud" }, el("p", {
@@ -1341,7 +1392,7 @@ function whyOf(d) {
     if (f.length) box.append(el("div", { class: "finds" }, ...f.map((x) => el("span", { class: "chip", text: kindLong(x.kind) + (x.n > 1 ? " × " + x.n : "") }))));
     // Прежний шлюз так же записывал и связь, которая оборвалась посреди запроса
     // (P-1068), а какой шлюз писал квитанцию, она не говорит.
-    if (lost && f.length) box.append(el("p", { text: "Шлюз версии 0.11.0 и более ранних записывал так же и запрос, на котором связь оборвалась: такой мог и дойти." }));
+    if (lost && f.length && !d.labelled) box.append(el("p", { text: "Шлюз версии 0.11.0 и более ранних записывал так же и запрос, на котором связь оборвалась: такой мог и дойти." }));
     return box;
   }
   if (route === "cloud" && mayHaveLeft(d)) {
@@ -2252,6 +2303,7 @@ $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");
 $("r-refused").onclick = () => pickRoute("refused");
 $("r-exposed").onclick = () => pickRoute("exposed");
+$("r-labelled").onclick = () => pickRoute("labelled");
 $("more").onclick = () => loadMore();
 $("close").onclick = closeDetail;
 $("detail").onclick = (ev) => { if (ev.target === $("detail")) closeDetail(); };

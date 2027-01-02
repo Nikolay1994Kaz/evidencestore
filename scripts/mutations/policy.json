@@ -129,8 +129,8 @@
   {
    "name": "P21 private кроме local принимается",
    "file": "internal/policy/policy.go",
-   "old": "if x.Private != \"\" && x.Private != PrivateLocal {",
-   "new": "if false && x.Private != \"\" && x.Private != PrivateLocal {"
+   "old": "if x.Private != \"\" && x.Private != PrivateLocal && x.Private != PrivateLabels {",
+   "new": "if false {"
   },
   {
    "name": "P22 группа без людей и отделов принимается",

@@ -1,0 +1,203 @@
+{
+ "packages": [
+  "./internal/view/",
+  "./internal/policy/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Labelled|ServerLabelled|PGMovesVersion|ConfigLabels|PolicyLabels|Private|TextSays|Rules|ServerRoutes|InstallChatWithoutAnOwnModel)",
+ "note": "Метки вместо личного (DECISIONS, п. 163) на странице руководителя, в таблицах Postgres, в правилах и в словах esgate.",
+ "mutations": [
+  {
+   "name": "S1 запрос без выхода — не отказ",
+   "file": "internal/view/index.go",
+   "old": "\tif e.Withheld {\n\t\treturn refusedPrivate\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "S2 закрытое метками — ушедшее личное",
+   "file": "internal/view/index.go",
+   "old": "\t\t\tkinds = e.left(e.Labelled)\n",
+   "new": "\t\t\t_ = e\n"
+  },
+  {
+   "name": "S3 отбор labelled показывает всё облако",
+   "file": "internal/view/index.go",
+   "old": "\tif q.Route == routeExposed || q.Route == routeLabelled {",
+   "new": "\tif q.Route == routeExposed {"
+  },
+  {
+   "name": "S4 закрытое метками не сосчитано",
+   "file": "internal/view/index.go",
+   "old": "\t\t\t\tr.Labelled++\n",
+   "new": ""
+  },
+  {
+   "name": "S5 не сказано, что закрыто",
+   "file": "internal/view/index.go",
+   "old": "\tif r.Labelled > 0 {\n\t\tr.LabelledWhy = sortedFinds(labelled)\n\t}\n",
+   "new": "\t_ = labelled\n"
+  },
+  {
+   "name": "S6 не ушедшее — закрыто и ушло",
+   "file": "internal/view/index.go",
+   "old": "\tif kinds == \"\" || e.RouteOf() != \"cloud\" || slices.Contains(neverLeft, e.Error) {",
+   "new": "\tif kinds == \"\" {"
+  },
+  {
+   "name": "S7 метки прежней квитанции остались",
+   "file": "internal/view/read.go",
+   "old": "\te.Labelled, e.Withheld = \"\", false\n",
+   "new": ""
+  },
+  {
+   "name": "S8 метки квитанции не прочитаны",
+   "file": "internal/view/read.go",
+   "old": "\t\te.Labelled = kindsOf(e.Found)\n",
+   "new": ""
+  },
+  {
+   "name": "S9 запрос без выхода ушёл к своей модели",
+   "file": "internal/view/read.go",
+   "old": "\tif p := b.Private; p != nil && p.Refused {",
+   "new": "\tif p := b.Private; false {"
+  },
+  {
+   "name": "S10 сколько значений возвращено — не прочитано",
+   "file": "internal/view/read.go",
+   "old": "e.Restored = b.Unparsed, b.Bytes, b.Note, b.Restored",
+   "new": "e.Restored = b.Unparsed, b.Bytes, b.Note, 0"
+  },
+  {
+   "name": "S11 отбора labelled у страницы нет",
+   "file": "internal/view/server.go",
+   "old": "\tcase \"\", \"local\", \"cloud\", \"refused\", routeExposed, routeLabelled:",
+   "new": "\tcase \"\", \"local\", \"cloud\", \"refused\", routeExposed:"
+  },
+  {
+   "name": "S12 Postgres: метки не записаны",
+   "file": "internal/view/pg.go",
+   "old": "lit(e.exposedAsk), lit(e.Labelled))\n",
+   "new": "lit(e.exposedAsk), \"''\")\n"
+  },
+  {
+   "name": "S13 Postgres: таблицы версии 7 не переносятся",
+   "file": "internal/view/pg.go",
+   "old": "\tcase 1, 2, 3, 4, 5, 6, 7:\n",
+   "new": "\tcase 1, 2, 3, 4, 5, 6:\n"
+  },
+  {
+   "name": "S14 Postgres: перенос версии 7 строк не читает",
+   "file": "internal/view/pg.go",
+   "old": "\t\tonly = \" AND asked_at >= '\" + firstLabels + \"'::timestamptz AND \" + hasAny(\"request\", `\"labelled\":`, `\"refused\":true`)",
+   "new": "\t\tonly = \" AND false\""
+  },
+  {
+   "name": "S15 Postgres: перенос версии 6 меток не ищет",
+   "file": "internal/view/pg.go",
+   "old": "hasAny(\"request\", `\"down\":`, `\"labelled\":`, `\"refused\":true`)",
+   "new": "hasAny(\"request\", `\"down\":`)"
+  },
+  {
+   "name": "S16 Postgres: перенос версий 3–5 меток не ищет",
+   "file": "internal/view/pg.go",
+   "old": "`\"exposed\":`, `\"down\":`, `\"labelled\":`}",
+   "new": "`\"exposed\":`, `\"down\":`}"
+  },
+  {
+   "name": "S17 Postgres: строка с одними метками при переносе пуста",
+   "file": "internal/view/pg.go",
+   "old": " && e.exposedAsk == \"\" && e.Labelled == \"\" {",
+   "new": " && e.exposedAsk == \"\" {"
+  },
+  {
+   "name": "S18 Postgres: повтор квитанции метки не обновляет",
+   "file": "internal/view/pg.go",
+   "old": "\texposed = EXCLUDED.exposed, labelled = EXCLUDED.labelled",
+   "new": "\texposed = EXCLUDED.exposed"
+  },
+  {
+   "name": "S19 Postgres: отбор по виду закрытого — все",
+   "file": "internal/view/pg.go",
+   "old": "\t\t\twhere = append(where, \"string_to_array(labelled, ',') @> ARRAY[\"+lit(q.Why)+\"]\")",
+   "new": "\t\t\t_ = q.Why"
+  },
+  {
+   "name": "S20 Postgres: отбор labelled — все",
+   "file": "internal/view/pg.go",
+   "old": "\t\t\twhere = append(where, labelledSQL)\n",
+   "new": "\t\t\t_ = labelledSQL\n"
+  },
+  {
+   "name": "S21 Postgres: не ушедшее — закрыто и ушло",
+   "file": "internal/view/pg.go",
+   "old": "const labelledSQL = `labelled <> '' AND ` + leftSQL",
+   "new": "const labelledSQL = `labelled <> ''`"
+  },
+  {
+   "name": "S22 Postgres: не сказано, что закрыто",
+   "file": "internal/view/pg.go",
+   "old": "\tif r.Labelled > 0 {\n\t\tr.LabelledWhy = kinds(res[3].Rows)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "S23 Postgres: запрос без выхода — отказ правил",
+   "file": "internal/view/pg.go",
+   "old": "\tcase refusedPrivate:\n\t\te.Withheld = true\n",
+   "new": ""
+  },
+  {
+   "name": "S24 Postgres: подмена столбца labelled не видна",
+   "file": "internal/view/pg.go",
+   "old": "\t\t{\"labelled\", cols.Labelled == pgText(e.Labelled)},\n",
+   "new": ""
+  },
+  {
+   "name": "S25 labels маршрута не читаются",
+   "file": "cmd/esgate/main.go",
+   "old": "Local: r.Local, Labels: r.Labels}",
+   "new": "Local: r.Local}"
+  },
+  {
+   "name": "S26 -check не говорит о метках",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tline += \", labels in place of private data\"\n",
+   "new": ""
+  },
+  {
+   "name": "S27 -check не говорит, что бывает отказ",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\t\treturn line + \"; a request with what no label can stand for is refused: no local model\"",
+   "new": "\t\t\treturn line"
+  },
+  {
+   "name": "S28 -check: к своей модели идёт всё личное",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\t\tline += \"; what no label can stand for\"\n",
+   "new": "\t\t\tline += \", private requests\"\n"
+  },
+  {
+   "name": "S29 пометка на маршруте с метками — лишняя",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif cfg.ChatNote && !privateUsed(cfg) && !labelsUsed(cfg) {\n\t\tlog.Warn(chatNoteUnusedNote, \"config\", path)",
+   "new": "\tif cfg.ChatNote && !privateUsed(cfg) {\n\t\tlog.Warn(chatNoteUnusedNote, \"config\", path)"
+  },
+  {
+   "name": "S30 policy can молчит о метках",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\t\tline += \", labels stand for what is found private; a request with what they cannot stand for is refused\"\n",
+   "new": "\t\t\tline += \"\"\n"
+  },
+  {
+   "name": "S31 private: labels не принимается",
+   "file": "internal/policy/policy.go",
+   "old": "x.Private != PrivateLocal && x.Private != PrivateLabels {",
+   "new": "x.Private != PrivateLocal {"
+  },
+  {
+   "name": "S32 policy check молчит о метках",
+   "file": "internal/policy/text.go",
+   "old": "\t\tline += \", private -> labels in the cloud\"\n",
+   "new": "\t\tline += \"\"\n"
+  }
+ ]
+}

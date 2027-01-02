@@ -356,6 +356,10 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 		switch {
 		case r.Local:
 			line += ", the model on the office's own server"
+		case r.Labels && r.Private != nil:
+			line += ", labels stand for what is found private; what they cannot stand for goes to the local model"
+		case r.Labels:
+			line += ", labels stand for what is found private; a request with what they cannot stand for is refused"
 		case r.Private != nil:
 			line += ", what is found private goes to the local model"
 		}

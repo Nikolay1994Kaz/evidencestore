@@ -3,6 +3,7 @@ package llmgate
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -384,7 +385,7 @@ func TestDownUnderALoadOverHTTP2(t *testing.T) {
 		}
 	})
 	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 32}}
-	var clouds, owns, broke atomic.Int64
+	var clouds, owns, broke, silent atomic.Int64
 	for i := range 15 {
 		all.Go(func() {
 			for n := range 20 {
@@ -417,6 +418,10 @@ func TestDownUnderALoadOverHTTP2(t *testing.T) {
 				cancel()
 				switch {
 				case !stays:
+				case status == 0 && errors.Is(err, io.EOF):
+					// Сеть пропала между заголовками ответа и телом: прокси рвёт связь раньше,
+					// чем 200 уйдёт клиенту. Тоже обрыв, но редкий: до ответа рвётся иначе.
+					silent.Add(1)
 				case status != 200:
 					t.Errorf("%s: %d %s %v", path, status, raw, err)
 				case err != nil: // сеть пропала посреди ответа: это клиент видит
@@ -465,8 +470,11 @@ func TestDownUnderALoadOverHTTP2(t *testing.T) {
 		buf := make([]byte, 1<<20)
 		t.Errorf("%d goroutines before, %d after\n%s", before, after, buf[:runtime.Stack(buf, true)])
 	}
+	if n := silent.Load(); n > 5 {
+		t.Errorf("%d people saw nothing but the end of the connection", n)
+	}
 	if clouds.Load() < 20 || owns.Load() < 20 || again < 8 {
 		t.Errorf("the load is not one: %d answers of the cloud, %d of the own model, %d asked again", clouds.Load(), owns.Load(), again)
 	}
-	t.Logf("%d requests in the journal, %d asked again; answers: %d of the cloud, %d of the own model, %d broke off", len(asked), again, clouds.Load(), owns.Load(), broke.Load())
+	t.Logf("%d requests in the journal, %d asked again; answers: %d of the cloud, %d of the own model, %d broke off, %d without a status", len(asked), again, clouds.Load(), owns.Load(), broke.Load(), silent.Load())
 }

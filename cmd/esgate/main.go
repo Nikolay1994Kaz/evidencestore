@@ -40,6 +40,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -208,6 +209,10 @@ type RouteConfig struct {
 	// (Ollama без LiteLLM). Нет — запрос уходит с именем, которое назвал
 	// клиент.
 	PrivateModel string `json:"private_model"`
+	// Labels — личное уходит в облако метками («[ИИН-1]»), а в ответ встают настоящие
+	// значения (llmgate, labels.go; DECISIONS, п. 163). Чего меткой не закрыть, идёт к
+	// private, а нет его — запрос получает отказ.
+	Labels bool `json:"labels"`
 	// WhenDown — "local": пока API маршрута недоступно, его запросы идут к
 	// private, как запросы с личным (llmgate, down.go; DECISIONS, п. 148). Нет
 	// — клиент получает отказ.
@@ -429,7 +434,7 @@ func parseRoutes(rc []RouteConfig) ([]llmgate.Route, error) {
 			errs = append(errs, fmt.Errorf("%s: upstream %q: plain HTTP only to a loopback address; requests carry prompts and the client's credentials", name, r.Upstream))
 			continue
 		}
-		route := llmgate.Route{Path: r.Path, API: llmgate.API(r.API), Upstream: u, Local: r.Local}
+		route := llmgate.Route{Path: r.Path, API: llmgate.API(r.API), Upstream: u, Local: r.Local, Labels: r.Labels}
 		if r.Private != "" {
 			pu, err := url.Parse(r.Private)
 			switch {
@@ -629,7 +634,7 @@ func main() {
 	if privateUnused(cfg) {
 		log.Warn(privateUnusedNote, "config", *path)
 	}
-	if cfg.ChatNote && !privateUsed(cfg) {
+	if cfg.ChatNote && !privateUsed(cfg) && !labelsUsed(cfg) {
 		log.Warn(chatNoteUnusedNote, "config", *path)
 	}
 	if len(cfg.CollectorSpools) == 0 {
@@ -651,10 +656,12 @@ func main() {
 }
 
 // privateUnused — проверка личного выключена (mark: false), а ни один маршрут
-// не называет локальную модель: запросы никто не проверяет, и все идут в
-// облако. Шлюз раньше запускался с этим молча, а -scan на тех же настройках
+// не называет локальную модель и не ставит меток: запросы никто не проверяет, и все
+// идут в облако. Шлюз раньше запускался с этим молча, а -scan на тех же настройках
 // отвечал «ушёл бы к локальной модели» (P-735).
-func privateUnused(cfg *Config) bool { return !privateUsed(cfg) && !marksPrivate(cfg) }
+func privateUnused(cfg *Config) bool {
+	return !privateUsed(cfg) && !labelsUsed(cfg) && !marksPrivate(cfg)
+}
 
 // marksPrivate — запросы маршрутов без локальной модели проверяются и
 // помечаются (п. 132).
@@ -664,6 +671,9 @@ const privateUnusedNote = `"mark" of the "private" section is false, and no rout
 
 // noLocalModelNote — что станет с личным в запросе, когда уводить его некуда.
 func noLocalModelNote(cfg *Config) string {
+	if labelsUsed(cfg) {
+		return `no route names a local model ("private" of a route): on a route with "labels" a label stands for what is found, and a request with what no label can stand for (marker, template, attachment, a body that cannot be read) is refused`
+	}
 	if marksPrivate(cfg) {
 		return `no route names a local model ("private" of a route): a request with this in it is marked in its receipts and goes to the model API of its route all the same`
 	}
@@ -678,7 +688,7 @@ func marksText(cfg *Config) string {
 	return ", not checked for private data"
 }
 
-const chatNoteUnusedNote = `chat_note is on, but no route sends a private request to a local model ("private" of a route): no answer gets the note`
+const chatNoteUnusedNote = `chat_note is on, but no route sends a private request to a local model ("private" of a route) or puts labels in place of what is private ("labels"): no answer gets the note`
 
 // privateUsed — хоть один маршрут уводит личное к локальной модели.
 func privateUsed(cfg *Config) bool {
@@ -688,6 +698,11 @@ func privateUsed(cfg *Config) bool {
 		}
 	}
 	return false
+}
+
+// labelsUsed — хоть один маршрут ставит метки вместо личного.
+func labelsUsed(cfg *Config) bool {
+	return slices.ContainsFunc(cfg.routes, func(r llmgate.Route) bool { return r.Labels })
 }
 
 // chatText — строки -check о словах сотруднику из чата (п. 109).
@@ -845,7 +860,7 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 	}
 	lines = append(lines, notifyText(cfg)...)
 	lines = append(lines, browserText(cfg)...)
-	if cfg.ChatNote && !privateUsed(cfg) {
+	if cfg.ChatNote && !privateUsed(cfg) && !labelsUsed(cfg) {
 		log.Warn(chatNoteUnusedNote, "config", path)
 	}
 	if privateUnused(cfg) {
@@ -917,8 +932,19 @@ func routeText(cfg *Config, r llmgate.Route) string {
 	if r.Local {
 		line += " (a model on the office's own server)"
 	}
+	if r.Labels {
+		line += ", labels in place of private data"
+		if r.Private == nil {
+			return line + "; a request with what no label can stand for is refused: no local model"
+		}
+	}
 	if r.Private != nil {
-		line += ", private requests -> " + r.Private.String()
+		if r.Labels {
+			line += "; what no label can stand for"
+		} else {
+			line += ", private requests"
+		}
+		line += " -> " + r.Private.String()
 		if r.PrivateModel != "" {
 			line += " as " + r.PrivateModel
 		}

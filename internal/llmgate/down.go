@@ -69,6 +69,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -843,6 +844,10 @@ func (g *Gateway) fallBack(w http.ResponseWriter, r *http.Request, t *target, fi
 	ex.note = g.noteFor(ex, who)
 	send, modelSent := forLocal(t.route, body, rb.Encoding)
 	rb.Req, rb.Upstream, rb.ModelSent, rb.Down = ex.req, t.route.Private.Host, modelSent, ex.down
+	if rb.Labelled != nil { // своя модель видит настоящее: метки были для облака
+		sum := sha256.Sum256(body)
+		rb.Labelled, rb.Bytes, rb.SHA256 = nil, int64(len(body)), hex.EncodeToString(sum[:])
+	}
 	if rb.Policy != nil { // к своей модели запрос идёт не в счёт предела
 		p := *rb.Policy
 		p.Count, p.Uncounted = 0, 0

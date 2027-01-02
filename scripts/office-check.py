@@ -307,6 +307,7 @@ for ini, want in ((OFFICE + "portt = 1\n", "portt is not a setting"),
                   (OFFICE + "[postgres pg]\ndatabase = shop\ntables = public.orders\nkeep_changes = yes\n", "needs the section [store]"),
                   (OFFICE + "[postgres pg]\nport = %s\ndatabase = shop\ntables = public.orders, public.ordres\nprepare = yes\n" % PORT, "no table public.ordres in the database shop"),
                   (OFFICE + "[postgres pg]\nport = 5999\ndatabase = shop\ntables = public.orders\nprepare = yes\n", "On this machine: port %s: " % PORT),
+                  (OFFICE + "[chat]\nadmin = admin@office.example\n", "[chat] needs a model that answers there: the section [model], the office's own, or cloud_url"),
                   *([(OFFICE + "[model]\nurl = http://127.0.0.1:11434\n[chat]\nadmin = admin@office.example\ndatabases = shop\n", "databases = shop: no server of this name")] if shutil.which("docker") else []),
                   ("[manager]\nname = x\n", "the sections are")):
     code, text = run(install, "--answers", write(work + "/bad.ini", ini), "--yes", quiet=True)
@@ -328,6 +329,11 @@ if shutil.which("docker"):
                        ("domain = other.example\nsso = no\n", " --domain other.example --no-sso"), ("sso_client_id = n1\n", "go with sso = google, microsoft or oidc")):
         code, text = run(install, "--answers", write(work + "/chat.ini", OFFICE + "[model]\nurl = http://127.0.0.1:11434\nname = qwen3:8b\n[chat]\nadmin = admin@office.example\n" + keys), "--plan", quiet=True)
         check((code == 0) == want.startswith(" ") and want in text, "the sign-in of the chat in the answers file:" + want.replace(secret, "FILE"))
+    # Офис без своей модели (п. 163): чату хватает облака, и слова компании называет он же.
+    code, text = run(install, "--answers", write(work + "/chat.ini", OFFICE + "[chat]\nadmin = admin@office.example\ncloud_url = https://api.openai.com/v1\ncloud_key_file = %s\n"
+                     "cloud_models = gpt-5.2\nwords = Romashka LLP, project Falcon\n" % write(work + "/cloud.key", "sk-check\n")), "--plan", quiet=True)
+    check(code == 0 and "--cloud https://api.openai.com/v1" in text and "--cloud-model gpt-5.2" in text and "--term 'Romashka LLP' --term 'project Falcon'" in text and
+          "--local-model" not in text and "--private-model" not in text, "an office without a model of its own: the chat asks the cloud alone, and the company's words go with it")
 
 # Откат читает журнал базы; без wal_level = logical — отказ с командами, а не
 # сбой на последнем шаге.

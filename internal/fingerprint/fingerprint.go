@@ -307,6 +307,23 @@ func (s *Set) Find(text string, listed, template bool) []Match {
 	return out
 }
 
+// Key — значение text без оформления: его слова, как их сличает Find, и без формы
+// собственности с края. «ТОО «Ромашка»» и «Ромашкой» — одно.
+func Key(text string) string {
+	ws := Words(text)
+	if len(ws) > 1 && legalForms[ws[0].Text] {
+		ws = ws[1:]
+	}
+	if len(ws) > 1 && legalForms[ws[len(ws)-1].Text] {
+		ws = ws[:len(ws)-1]
+	}
+	out := make([]string, len(ws))
+	for i, w := range ws {
+		out[i] = w.Text
+	}
+	return strings.Join(out, " ")
+}
+
 // Builder собирает файл отпечатков.
 type Builder struct {
 	salt   []byte

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Чат сотрудников на офисном сервере evidencestore (Linux) за один запуск:
 # Open WebUI контейнером Docker под systemd, каждый его запрос — через шлюз
-# (esgate) к своей модели офиса и, для группы с пределом в сутки, к облаку.
+# (esgate) к своей модели офиса и, для группы с пределом в сутки, к облаку. Своей модели
+# может и не быть: тогда облако одно, а вместо личного оно получает метки (DECISIONS,
+# п. 163).
 # Скрипт делает всё, что справка описывает по шагам (docs/llm-gateway.md,
 # «Open WebUI»): службу чата в списке сотрудников, маршруты /local и /cloud,
 # файл правил, слова для сотрудника, настройки Open WebUI и его запуск по
@@ -18,7 +20,9 @@ usage() {
 Installs the employees' chat on the office server of evidencestore in one run:
 Open WebUI as a Docker container under systemd, with every request of it going
 through the gateway (esgate) to the office's own model and, for a group with a
-limit a day, to a model in the cloud.
+limit a day, to a model in the cloud. An office without a model of its own gives
+the cloud alone: labels such as [IIN-1] stand there for what is private in a
+question, and the answer comes back with the real values.
 
 Run it as root on the machine where install-server.sh has run (with --name or
 --letsencrypt: the chat calls the gateway by the name in its certificate).
@@ -27,6 +31,8 @@ The machine needs Docker.
   ./install-chat.sh --admin admin@office.example --local-model http://127.0.0.1:11434
   ./install-chat.sh --cloud https://api.openai.com/v1 --cloud-key openai.key --cloud-model gpt-5.2 \
       --private-model qwen3:8b --cloud-group Staff --cloud-limit 50
+  ./install-chat.sh --admin admin@office.example --cloud https://api.openai.com/v1 --cloud-key openai.key \
+      --cloud-model gpt-5.2                    (an office without a model of its own)
   ./install-chat.sh --database pg-shop --database jira --agent-model qwen3:8b
   ./install-chat.sh --check-agent qwen3:8b
   ./install-chat.sh --sso google --sso-client-id 1234.apps.googleusercontent.com --sso-secret google.secret
@@ -41,8 +47,12 @@ The machine needs Docker.
   --local-model URL
         the office's own model, which speaks Chat Completions: its address
         without a path, such as http://127.0.0.1:11434 (Ollama) or
-        http://127.0.0.1:4000 (LiteLLM). Needed at the first run. Plain HTTP
-        only to a loopback address.
+        http://127.0.0.1:4000 (LiteLLM). Needed at the first run, unless there
+        is --cloud: the chat then has the cloud only. Plain HTTP only to a
+        loopback address.
+  --no-local-model
+        the office has no model of its own any more: the chat goes on with the
+        cloud only, and labels stand there for what is private.
   --local-model-key FILE
         the file with the local model's key, one line, if it asks for one.
   --model ID
@@ -60,6 +70,14 @@ The machine needs Docker.
         https://api.openai.com/v1 (or a proxy to it on this machine, such as
         LiteLLM: http://127.0.0.1:4000/v1). Without it the chat has the
         office's model only.
+        Without --local-model it is the other way round. Where the gateway
+        finds something private in a conversation (tax numbers, cards, phones,
+        passwords, the words of --term), the cloud gets a label in its place,
+        such as [IIN-1], and the gateway puts the real value back into the
+        answer. A name it knows only from --term and from the company's lists
+        (esgate fingerprint): any other goes to the cloud as it is. A question
+        with what no label can stand for, such as a confidentiality mark or a
+        picture, is refused, and the person reads why.
   --cloud-key FILE
         the file with the cloud API's key, one line.
   --cloud-model ID
@@ -69,7 +87,7 @@ The machine needs Docker.
         the office's model that answers instead of the cloud: what is private
         in a question to the cloud, and the titles Open WebUI writes for the
         conversations there. Its name as the local model lists it, such as
-        qwen3:8b. Needed with --cloud.
+        qwen3:8b. Needed with --cloud and --local-model together.
   --local-when-down
         while the cloud does not answer, that model answers the questions to
         it too, with a note under the answer. It is on from the first run with
@@ -79,9 +97,16 @@ The machine needs Docker.
   --cloud-group NAME
         the group of Open WebUI whose people may ask the cloud ("cloud" by
         default): make a group of this name in the chat and put people in it.
+        Without a model of the office's own everybody in the chat may, unless
+        this names a group. --no-cloud-group opens the cloud to everybody.
   --cloud-limit N
         questions a day to the cloud for each of them (50). What is private in
         a question goes to the office's model instead and is not counted.
+  --cloud-pictures
+        pictures go to the cloud as they are, where the chat has the cloud
+        only. The gateway does not see what is on them, a photo of a passport
+        included, so without this parameter it refuses them.
+        --no-cloud-pictures undoes it.
   --database NAME
         the chat works with this server too: a database, 1C or a system with
         an HTTP API that install-mcp.sh has set up on this machine, by its
@@ -234,6 +259,7 @@ while [ $# -gt 0 ]; do
 	--admin) need "$@"; plan_args+=("admin=$2"); shift 2 ;;
 	--local-model) need "$@"; plan_args+=("local_model=$2"); shift 2 ;;
 	--local-model-key) need "$@"; local_key=$2; shift 2 ;;
+	--no-local-model) plan_args+=("no_local_model=1"); shift ;;
 	--model) need "$@"; plan_args+=("models+=$2"); shift 2 ;;
 	--default-model) need "$@"; plan_args+=("default_model=$2"); shift 2 ;;
 	--cloud) need "$@"; plan_args+=("cloud=$2"); shift 2 ;;
@@ -242,7 +268,14 @@ while [ $# -gt 0 ]; do
 	--private-model) need "$@"; plan_args+=("private_model=$2"); shift 2 ;;
 	--local-when-down) plan_args+=("when_down=1"); shift ;;
 	--no-local-when-down) plan_args+=("when_down=0"); shift ;;
-	--cloud-group) need "$@"; plan_args+=("cloud_group=$2"); shift 2 ;;
+	--cloud-group)
+		need "$@"
+		# Пустое имя — не «всем»: так в чужом сценарии выглядит забытая переменная.
+		[ -n "$2" ] || die "--cloud-group: the group's name as in Open WebUI; --no-cloud-group opens the cloud to everybody"
+		plan_args+=("cloud_group=$2"); shift 2 ;;
+	--no-cloud-group) plan_args+=("cloud_group="); shift ;;
+	--cloud-pictures) plan_args+=("cloud_pictures=1"); shift ;;
+	--no-cloud-pictures) plan_args+=("cloud_pictures=0"); shift ;;
 	--cloud-limit) need "$@"; plan_args+=("cloud_limit=$2"); shift 2 ;;
 	--database) need "$@"; plan_args+=("database+=$2"); databases_given+=("$2"); shift 2 ;;
 	--no-database) need "$@"; plan_args+=("no_database+=$2"); shift 2 ;;
@@ -447,6 +480,9 @@ DEFAULT_ROUTES = [
     {"path": "/chatgpt", "api": "openai", "upstream": "https://chatgpt.com/backend-api/codex"},
 ]
 OURS = ("/local", "/cloud")
+# Что ищет проверка личного, когда настройки шлюза видов не называют (llmgate,
+# DefaultFinds): без вложений.
+FINDS = ["secret", "iin", "card", "iban", "phone", "doc", "marker", "term", "listed", "template"]
 
 # ПОМОЩНИК, КОТОРЫЙ ХОДИТ В БАЗЫ (п. 157): модель чата (assistant в Open WebUI) с
 # режимом Native и подключениями к серверам install-mcp.sh. Его номер в чате — он
@@ -556,7 +592,8 @@ def model_name(m):
     return m == "" or (m.strip() == m and len(m) <= 200 and m.isprintable())
 
 def default_model(p):
-    return p.get("default_model") or (p.get("models") or [""])[0]
+    shown = p.get("models") if p.get("local_model") else p.get("cloud_models")
+    return p.get("default_model") or (shown or [""])[0]
 
 def number(text, what, low, high):
     if not text.isdigit() or not low <= int(text) <= high:
@@ -833,7 +870,7 @@ def sso_env(p, secret):
 def plan(old_path, new_path, server_path, pairs):
     # План установки: записанное прошлым запуском, поверх — названное сейчас.
     p = load(old_path) if os.path.exists(old_path) else {}
-    had_cloud = bool(p.get("cloud"))
+    had_cloud = bool(p.get("cloud") and p.get("local_model"))
     lists = {}
     for pair in pairs:
         k, v = pair.split("=", 1)
@@ -845,6 +882,16 @@ def plan(old_path, new_path, server_path, pairs):
     # снимает.
     add, drop = lists.pop("database", []), lists.pop("no_database", [])
     p.update(lists)
+    if p.pop("no_local_model", None):
+        if any(x.startswith("local_model=") for x in pairs):
+            bad("--local-model and --no-local-model together")
+        for k in ("local_model", "private_model", "models", "when_down"):
+            p.pop(k, None)
+        # Новый разговор начинался, а помощник работал на своей модели: её больше нет.
+        for k in ("default_model", "agent_model"):
+            if p.get(k) not in (p.get("cloud_models") or []):
+                p.pop(k, None)
+    own = bool(p.get("local_model"))
     if p.pop("no_terms", None):
         p["terms"] = []
     for w in p.get("terms") or []:
@@ -859,7 +906,8 @@ def plan(old_path, new_path, server_path, pairs):
             p["image"], IMAGE, "Open WebUI before %d.%d.%d has known security holes: move it. " % CLOSED if old and tuple(map(int, old.groups())) < CLOSED else "", IMAGE), file=sys.stderr)
     p.setdefault("image", IMAGE)
     p.setdefault("port", "443")
-    p.setdefault("cloud_group", "cloud")
+    # Группа, которой открыто облако; пусто — всем: где модель одна, без неё чат пуст.
+    p.setdefault("cloud_group", "cloud" if own else "")
     p.setdefault("cloud_limit", "50")
     p.setdefault("language", "en")
     p.setdefault("signup", "0")
@@ -879,15 +927,21 @@ def plan(old_path, new_path, server_path, pairs):
     p["admin"] = p["admin"].lower()
     given = {x.split("=", 1)[0] for x in pairs}
     people_domain(p, given)
-    if not p.get("local_model"):
-        bad("--local-model URL: the office's own model, such as http://127.0.0.1:11434 (Ollama)")
+    if not own:
+        if not p.get("cloud"):
+            bad("--local-model URL: the office's own model, such as http://127.0.0.1:11434 (Ollama). An office without one gives --cloud URL, a model in the cloud: labels stand there for what is private in a question")
+        if "models" in lists or given & {"private_model", "when_down"}:
+            bad("--model, --private-model and --local-when-down go with --local-model, the office's own model")
+    elif "cloud_pictures" in given:
+        bad("--cloud-pictures and --no-cloud-pictures go with the cloud alone, without --local-model: where the office has a model of its own, pictures go to the cloud as they are (docs/chat.md)")
     if p.get("embeddings_url") and not p.get("embeddings"):
         bad("--embeddings-url goes with --embeddings MODEL")
     if p.get("embeddings"):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", p["embeddings"]):
             bad("--embeddings %s: the name of an embedding model of Ollama, such as bge-m3" % p["embeddings"])
         p["embeddings_url"] = local_model(p.get("embeddings_url") or "http://127.0.0.1:11434", "--embeddings-url")
-    p["local_model"] = local_model(p["local_model"])
+    if own:
+        p["local_model"] = local_model(p["local_model"])
     if p.get("cloud"):
         u = urlsplit(p["cloud"])
         if u.scheme not in ("http", "https") or not u.hostname or u.query or u.fragment or u.username:
@@ -895,7 +949,7 @@ def plan(old_path, new_path, server_path, pairs):
         if u.scheme == "http" and u.hostname not in ("localhost", "::1") and not u.hostname.startswith("127."):
             bad("--cloud %s: plain HTTP only to a loopback address (a proxy to the cloud on this machine, such as LiteLLM); a model API on the network needs https" % p["cloud"])
         p["cloud"] = p["cloud"].rstrip("/")
-        if not p["cloud_group"] or "," in p["cloud_group"] or "%" in p["cloud_group"]:
+        if "," in p["cloud_group"] or "%" in p["cloud_group"]:
             bad("--cloud-group %s: the group's name as in Open WebUI, without a comma or a %%" % p["cloud_group"])
         number(p["cloud_limit"], "--cloud-limit", 1, 1000000)
         if not model_name(p.get("private_model", "")):
@@ -903,7 +957,8 @@ def plan(old_path, new_path, server_path, pairs):
         # Замена облаку, пока оно не отвечает (when_down; DECISIONS, п. 148):
         # у нового маршрута есть, а у того, что стоял раньше, без просьбы ничего
         # не меняется.
-        p.setdefault("when_down", "0" if had_cloud else "1")
+        if own:
+            p.setdefault("when_down", "0" if had_cloud else "1")
     elif "cloud_models" in lists or any(pair.split("=", 1)[0] in ("cloud_group", "cloud_limit", "private_model", "when_down") for pair in pairs):
         bad("--cloud-model, --private-model, --local-when-down, --cloud-group and --cloud-limit go with --cloud, the address of a model API")
     for what, names in (("--model", p.get("models", [])), ("--cloud-model", p.get("cloud_models", [])), ("--default-model", [p.get("default_model", "")])):
@@ -944,6 +999,8 @@ def models_check(plan_path, key_file):
     # (--model), с какой начинается новый разговор (--default-model) и на какой
     # работает помощник с базами (--agent-model): не названа — на той же.
     p = load(plan_path)
+    if not p.get("local_model"):
+        return cloud_models_check(p, plan_path)
     base, cloud = p["local_model"], p.get("cloud", "")
     private, shown, default = p.get("private_model", ""), p.get("models", []), p.get("default_model", "")
     agent = p.get("agent_model", "") or (default_model(p) or private if p.get("databases") else "")
@@ -991,6 +1048,20 @@ def models_check(plan_path, key_file):
             continue
         shows = ", ".join(local + p.get("cloud_models", [])) if cloud else ", ".join(local)
         bad("%s %s: not a model the chat shows; it shows %s" % (what, name, shows))
+
+def cloud_models_check(p, plan_path):
+    # Своей модели нет: новый разговор и помощник с базами — на модели облака. Список
+    # облака здесь не спрашивается: его покажет чат.
+    shown, agent = p.get("cloud_models") or [], p.get("agent_model") or default_model(p)
+    if p.get("databases"):
+        if not agent:
+            bad("--agent-model ID: the model of the cloud the assistant with the databases works on, or --cloud-model ID, those the chat shows")
+        if p.get("agent_model") != agent:
+            p["agent_model"] = agent
+            save(plan_path, p)
+    for what, name in (("--default-model", p.get("default_model", "")), ("--agent-model", p.get("agent_model", ""))):
+        if name and shown and name not in shown:
+            bad("%s %s: not a model the chat shows; it shows %s" % (what, name, ", ".join(shown)))
 
 def get(path, key):
     v = load(path).get(key, "")
@@ -1041,7 +1112,8 @@ def cloud_rule(rules_path, plan_path):
     p, v = load(plan_path), rules_of(rules_path)
     groups = {g.get("name"): g.get("service_groups") or [] for g in v.get("groups") or [] if isinstance(g, dict)}
     there = [r for r in v.get("rules") or [] if mine(r) and r.get("route") in ("/cloud", "*")]
-    if any(p["cloud_group"] in groups.get(r.get("who"), []) and r.get("limit") == "%s/day" % p["cloud_limit"] for r in there):
+    whom = lambda r: p["cloud_group"] in groups.get(r.get("who"), []) if p["cloud_group"] else r.get("who") == "*"
+    if any(whom(r) and r.get("limit") == "%s/day" % p["cloud_limit"] for r in there):
         return 0
     return 3 if there else 4
 
@@ -1053,16 +1125,18 @@ def cloud_asked(plan_path, chat_path, gate_path):
         print(" and ".join("--" + k.replace("_", "-") for k in ("cloud_group", "cloud_limit") if p.get(k) != was.get(k)))
 
 def write_rules(path, plan_path, gate_conf):
-    # Правила: своя модель — всем, кого шлюз пускает; облако — группе чата, с
-    # пределом в сутки, личное — к своей модели. Прочие маршруты шлюза (Claude
-    # Code, Codex) — всем, как было без файла правил. Правила других служб и
-    # их группы остаются, как были, после правил шлюза.
+    # Правила: своя модель — всем, кого шлюз пускает; облако — группе чата (или тоже
+    # всем), с пределом в сутки, личное — к своей модели, а где её нет — метками. Прочие
+    # маршруты шлюза (Claude Code, Codex) — всем, как было без файла правил. Правила
+    # других служб и их группы остаются, как были, после правил шлюза.
     p = load(plan_path)
-    groups, out = [], []
+    own, groups, out = bool(p.get("local_model")), [], []
     if p.get("cloud"):
-        groups.append({"name": "cloud", "service_groups": [p["cloud_group"]]})
-        out.append({"service": "llm", "who": "cloud", "route": "/cloud", "limit": "%s/day" % p["cloud_limit"], "private": "local"})
-    out.append({"service": "llm", "who": "*", "route": "/local"})
+        if p["cloud_group"]:
+            groups.append({"name": "cloud", "service_groups": [p["cloud_group"]]})
+        out.append({"service": "llm", "who": "cloud" if p["cloud_group"] else "*", "route": "/cloud", "limit": "%s/day" % p["cloud_limit"], "private": "local" if own else "labels"})
+    if own:
+        out.append({"service": "llm", "who": "*", "route": "/local"})
     for r in load(gate_conf).get("routes") or DEFAULT_ROUTES:
         if r.get("path") not in OURS:
             out.append({"service": "llm", "who": "*", "route": r["path"]})
@@ -1128,14 +1202,25 @@ def say_terms(words, mine, others, before, other):
 def gate(path, plan_path, rules_path, key_file, before_path, others_path, server_path):
     p = load(plan_path)
     g = load(path)
-    base = p["local_model"]
+    base = p.get("local_model")
     routes = [r for r in (g.get("routes") or [dict(r) for r in DEFAULT_ROUTES]) if r.get("path") not in OURS]
-    routes.append({"path": "/local", "api": "openai", "upstream": base + "/v1", "local": True})
+    if base:
+        routes.append({"path": "/local", "api": "openai", "upstream": base + "/v1", "local": True})
     if p.get("cloud"):
-        routes.append({"path": "/cloud", "api": "openai", "upstream": p["cloud"], "private": base + "/v1", "private_model": p["private_model"],
-                       **({"when_down": "local"} if p["when_down"] == "1" else {})})
+        cloud = {"path": "/cloud", "api": "openai", "upstream": p["cloud"]}
+        if base:
+            cloud.update({"private": base + "/v1", "private_model": p["private_model"], **({"when_down": "local"} if p["when_down"] == "1" else {})})
+        else: # личное — метками (п. 163)
+            cloud["labels"] = True
+        routes.append(cloud)
     g["routes"] = routes
     private = dict(g.get("private") or {})
+    # Картинку шлюз не прочтёт, и на маршруте с метками она облаку не уходит, пока виды
+    # находок не названы без вложений (attachment).
+    if not base and p.get("cloud_pictures") == "1":
+        private.setdefault("finds", FINDS)
+    elif private.get("finds") == FINDS:
+        private.pop("finds")
     if key_file:
         private["key"] = key_file
     current = list(private.get("terms") or [])
@@ -1169,7 +1254,7 @@ def gate(path, plan_path, rules_path, key_file, before_path, others_path, server
     g["chat_language"] = p["language"]
     if p.get("contact"):
         g["chat_contact"] = p["contact"]
-    if any(r.get("private") for r in routes):
+    if any(r.get("private") or r.get("labels") for r in routes):
         g["chat_note"] = True
     # Помощник с базами: шлюз узнаёт его вопросы (заголовок с {{MODEL_ID}}) и не
     # отдаёт модели тот, к которому чат не подключил ни одной базы; а шагов на
@@ -1207,16 +1292,13 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
     headers = {"x-es-token": one_line(token_file), "X-OpenWebUI-Task": "{{TASK}}",
                "X-OpenWebUI-User-Groups": "{{USER_GROUPS}}", "X-OpenWebUI-User-Group-Ids": "{{USER_GROUP_IDS}}",
                "X-OpenWebUI-Model-Id": "{{MODEL_ID}}"}
-    urls, keys = [gw + "/local"], [one_line(local_key_file) if local_key_file else "none"]
-    configs = {"0": {"enable": True, "headers": headers}}
-    if p.get("models"):
-        configs["0"]["model_ids"] = p["models"]
-    if p.get("cloud"):
-        urls.append(gw + "/cloud")
-        keys.append(one_line(cloud_key_file))
-        configs["1"] = {"enable": True, "headers": headers}
-        if p.get("cloud_models"):
-            configs["1"]["model_ids"] = p["cloud_models"]
+    own = bool(p.get("local_model"))
+    urls, keys, configs = [], [], {}
+    for there, path_, key_file, none, shown in ((own, "/local", local_key_file, "none", p.get("models")), (p.get("cloud"), "/cloud", cloud_key_file, "", p.get("cloud_models"))):
+        if there:
+            configs[str(len(urls))] = {"enable": True, "headers": headers, **({"model_ids": shown} if shown else {})}
+            urls.append(gw + path_)
+            keys.append(one_line(key_file) if key_file else none)
     for k in keys:
         if not k or ";" in k or any(c.isspace() for c in k):
             bad("a key of a model: one line without spaces and ';' is expected")
@@ -1294,8 +1376,19 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
     # — ещё и базы знаний помощников. file_context нужен и при legacy: для
     # модели, которой в чате поставили Native (подключения к базам). Настройки
     # самой модели главнее обеих строк.
+    can = {} if p["builtin_tools"] == "1" else {"builtin_tools": False, "file_context": True}
+    if not own:
+        # Картинку шлюз в облако не пустит (gate): пусть чат скажет об этом, когда её
+        # прикладывают, а не после вопроса.
+        if p.get("cloud_pictures") != "1":
+            can["vision"] = False
+        # Заголовок разговора, метки и продолжения чат просит у модели сам, по запросу на
+        # каждое. Своей модели на это нет, а облаку они стоят денег и шли бы в счёт
+        # предела человека (P-789): разговор зовётся своим первым вопросом.
+        lines += ["ENABLE_TITLE_GENERATION=False", "ENABLE_TAGS_GENERATION=False", "ENABLE_FOLLOW_UP_GENERATION=False"]
+    if can:
+        lines.append("DEFAULT_MODEL_METADATA=" + json.dumps({"capabilities": can}, separators=(",", ":")))
     if p["builtin_tools"] != "1":
-        lines.append('DEFAULT_MODEL_METADATA={"capabilities":{"builtin_tools":false,"file_context":true}}')
         lines.append('DEFAULT_MODEL_PARAMS={"function_calling":"legacy"}')
     # Сколько раз один вопрос может вернуться к модели с результатами
     # инструментов: у Open WebUI — 1024, и зациклившаяся модель шла бы в облако
@@ -1704,6 +1797,8 @@ def agent_route(plan_path, key_file, model):
     p = load(plan_path)
     if not p.get("cloud"):
         return "local"
+    if not p.get("local_model"):
+        return "cloud"
     if model in p.get("cloud_models", []):
         return "cloud"
     try:
@@ -1926,7 +2021,7 @@ gateway_name=$(python3 -I "$py" gateway-host "$server")
 # её спрашивает чат, от имени его администратора и со словами помощника. Срок общий,
 # и чем бы ни кончилось, установка на этом не стоит. Код — как у esgate check-agent.
 check_model() {
-	local route runs=3 args=()
+	local route group runs=3 args=()
 	route=$(python3 -I "$py" agent-route "$chat_json" "$([ ! -f "$chat_etc/local-model.key" ] || echo "$chat_etc/local-model.key")" "$1")
 	[ -s "$agent_words" ] || (umask 077 && python3 -I "$py" agent-words "$chat_json" "$agent_words")
 	args=(-url "$(python3 -I "$py" get "$server" gateway)/$route" -model "$1" -token "$token_file" -system "$agent_words"
@@ -1936,7 +2031,8 @@ check_model() {
 	if [ "$route" = cloud ]; then
 		# Задание — вопрос в счёт предела администратора: при малом пределе — по
 		# одному разу.
-		args+=(-header "X-OpenWebUI-User-Groups: $(python3 -I "$py" get "$chat_json" cloud_group)" -header "X-OpenWebUI-User-Group-Ids: check")
+		group=$(python3 -I "$py" get "$chat_json" cloud_group)
+		[ -z "$group" ] || args+=(-header "X-OpenWebUI-User-Groups: $group" -header "X-OpenWebUI-User-Group-Ids: check")
 		[ "$(python3 -I "$py" get "$chat_json" cloud_limit)" -ge 30 ] || runs=1
 	fi
 	"$programs/esgate" check-agent "${args[@]}" -runs "$runs"
@@ -1953,7 +2049,11 @@ plan=$tmp/chat.json
 python3 -I "$py" plan "$chat_json" "$plan" "$server" ${plan_args[@]+"${plan_args[@]}"} || exit 1
 val() { python3 -I "$py" get "$plan" "$1"; }
 name=$(val name) port=$(val port) image=$(val image) domain=$(val domain) admin=$(val admin)
-cloud=$(val cloud) cloud_group=$(val cloud_group) cloud_limit=$(val cloud_limit)
+cloud=$(val cloud) cloud_group=$(val cloud_group) cloud_limit=$(val cloud_limit) own=$(val local_model)
+# Кому открыто облако и какими маршрутами ходит чат — словами.
+cloud_whom="everybody the gateway lets in from the chat"
+[ -z "$cloud_group" ] || cloud_whom="the group \"$cloud_group\" of the chat"
+paths=${own:+/local}${own:+${cloud:+ and }}${cloud:+/cloud}
 
 for f in "$local_key" "$cloud_key" "$sso_secret"; do
 	if [ -n "$f" ]; then
@@ -1971,6 +2071,7 @@ if [ -n "$cloud" ] && [ -z "$cloud_key" ] && [ ! -f "$chat_etc/cloud.key" ]; the
 	die "--cloud-key FILE: the file with the key of $cloud, one line"
 fi
 if [ -z "$cloud" ] && [ -n "$cloud_key" ]; then die "--cloud-key goes with --cloud, the address of a model API"; fi
+if [ -z "$own" ] && [ -n "$local_key" ]; then die "--local-model-key goes with --local-model, the office's own model"; fi
 known_key=$local_key
 if [ -z "$known_key" ] && [ -f "$chat_etc/local-model.key" ]; then known_key=$chat_etc/local-model.key; fi
 python3 -I "$py" models-check "$plan" "$known_key" || exit 1
@@ -2093,15 +2194,17 @@ if [ "$policy" != "$rules" ] || { [ "$force" -eq 0 ] && ! python3 -I "$py" rules
 		fi
 	fi
 	if [ "$policy" != "$rules" ]; then
-		rules_said="the gateway's settings name a rules file of their own ($policy): it is kept. It needs a rule that lets the chat's people use /local${cloud:+ and /cloud}"
+		rules_said="the gateway's settings name a rules file of their own ($policy): it is kept. It needs a rule that lets the chat's people use $paths"
 	else
-		rules_said="the gateway's rules in $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use /local${cloud:+ and /cloud}"
+		rules_said="the gateway's rules in $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use $paths"
 	fi
 else
 	if [ -e "$rules" ]; then cat "$rules" >"$rules_new"; fi
 	python3 -I "$py" rules "$rules_new" "$plan" "$gate_new"
 	mark=$(python3 -I "$py" rules-sha "$rules_new")
-	rules_said="the rules $rules: the office's model for everyone the chat names${cloud:+, the cloud for the group \"$cloud_group\" of the chat, $cloud_limit questions a day each}"
+	rules_said="the rules $rules:"
+	[ -z "$own" ] || rules_said="$rules_said the office's model for everyone the chat names${cloud:+,}"
+	[ -z "$cloud" ] || rules_said="$rules_said the cloud for $cloud_whom, $cloud_limit questions a day each"
 fi
 if [ -e "$gate_waits" ] || ! cmp -s "$gate_conf" "$gate_new" || { [ "$rules_own" -eq 1 ] && ! cmp -s "$rules" "$rules_new"; }; then
 	say "the gateway's settings $gate_conf, checked as at a start (esgate -check)"
@@ -2110,6 +2213,9 @@ if [ -e "$gate_waits" ] || ! cmp -s "$gate_conf" "$gate_new" || { [ "$rules_own"
 	python3 -I "$py" gate-try "$gate_new" "$gate_try" "${pairs[@]}"
 	if ! as_user esgate "$programs/esgate" -config "$gate_try" -check >"$tmp/check" 2>&1; then
 		sed "s|$gate_try|$gate_conf|g; s|$rules_new|$rules|g; s|${key_new:-$gate_key}|$gate_key|g; s/^/   /" "$tmp/check"
+		if grep -q 'unknown field "labels"' "$tmp/check"; then
+			die "$programs/esgate is older than this script and puts no labels in place of what is private: run install-server.sh of this release first. Nothing is changed, and nothing is restarted"
+		fi
 		die "the gateway would not start with the chat's routes and rules (the reason is above). Nothing is changed, and nothing is restarted"
 	fi
 	grep -E '^(route|ok)' "$tmp/check" | sed "s|$gate_try|$gate_conf|g; s/^/   /" || true
@@ -2602,7 +2708,7 @@ if [ -n "$databases" ]; then
 		# С облачной моделью проверяется и своя: к ней уходит то, что личное, и
 		# задание продолжает она (private_model).
 		checked=("$agent_model")
-		if [ "$(python3 -I "$py" agent-route "$plan" "$known_key" "$agent_model")" = cloud ]; then checked+=("$(val private_model)"); fi
+		if [ -n "$own" ] && [ "$(python3 -I "$py" agent-route "$plan" "$known_key" "$agent_model")" = cloud ]; then checked+=("$(val private_model)"); fi
 		for m in "${checked[@]}"; do
 			say "can $m work with tools? Training ones and five tasks, through the gateway: up to five minutes"
 			rc=0
@@ -2629,9 +2735,12 @@ if [ -n "$databases" ]; then
 	fi
 fi
 
-models_line="the office's own at $(val local_model)"
-shown=$(val models | paste -sd , - | sed 's/,/, /g')
-[ -z "$shown" ] || models_line="$models_line (the chat shows $shown)"
+models_line=""
+if [ -n "$own" ]; then
+	models_line="the office's own at $own"
+	shown=$(val models | paste -sd , - | sed 's/,/, /g')
+	[ -z "$shown" ] || models_line="$models_line (the chat shows $shown)"
+fi
 # Страницы администратора в Open WebUI 0.14 — в Settings. Чья почта у того,
 # кто зарегистрировался сам, чат не проверяет (P-911): об этом — строкой рядом.
 people_line="Settings > Users: add the people (their emails end with @$domain)" approve_line=""
@@ -2678,17 +2787,27 @@ Signing in:        by password again, those people had before the company's sign
 fi
 if [ -n "$cloud" ]; then
 	case $cloud_rule in
-	0) cloud_for="for the chat's group \"$cloud_group\", $cloud_limit questions a day each" ;;
+	0) cloud_for="for $cloud_whom, $cloud_limit questions a day each" ;;
 	3) cloud_for="for those whom your own rules in $policy let ask it" ;;
 	*) cloud_for="for NOBODY yet: your own rules in $policy have none for /cloud" ;;
 	esac
-	models_line="$models_line; the cloud at $cloud $cloud_for (what is private in a question goes to the office's $(val private_model) instead)"
-	if [ "$(val when_down)" = 1 ]; then
+	if [ -z "$own" ]; then
+		models_line="the cloud at $cloud $cloud_for
+                   Labels such as $([ "$(val language)" = ru ] && echo '[ИИН-1]' || echo '[IIN-1]') stand there for what is private: tax numbers, cards, phones, passwords, the words of --term. The answer comes with the real values.
+                   A name goes as it is, unless it is among the words of --term or on the company's lists (esgate fingerprint)
+                   Refused, and the person reads why: what no label can stand for, such as a confidentiality mark"
+		[ "$(val cloud_pictures)" = 1 ] || models_line="$models_line, and pictures (--cloud-pictures lets them go)"
+	else
+		models_line="$models_line; the cloud at $cloud $cloud_for (what is private in a question goes to the office's $(val private_model) instead)"
+	fi
+	if [ -z "$own" ]; then
+		:
+	elif [ "$(val when_down)" = 1 ]; then
 		models_line="$models_line; while the cloud does not answer, $(val private_model) answers for it"
 	else
 		models_line="$models_line; while the cloud does not answer, a question to it gets an error (--local-when-down: $(val private_model) answers for it)"
 	fi
-	if [ "$cloud_rule" -eq 0 ]; then people_line="$people_line; Settings > Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"; fi
+	if [ "$cloud_rule" -eq 0 ] && [ -n "$cloud_group" ]; then people_line="$people_line; Settings > Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"; fi
 fi
 databases_line=""
 if [ -n "$databases" ]; then

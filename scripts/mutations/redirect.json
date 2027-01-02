@@ -10,8 +10,8 @@
   {
    "name": "R1 перенаправление уходит клиенту",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif err := redirected(resp); err != nil {\n\t\treturn err\n\t}\n\t// Пометка в конце",
-   "new": "\t// Пометка в конце"
+   "old": "\tif err := redirected(resp); err != nil {\n\t\treturn err\n\t}\n\t// Значения на место",
+   "new": "\t// Значения на место"
   },
   {
    "name": "R2 перенаправление списка моделей уходит клиенту",

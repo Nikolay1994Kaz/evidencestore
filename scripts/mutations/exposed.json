@@ -11,8 +11,8 @@
   {
    "name": "E1 маршрут без своей модели не проверяется (P-978)",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tmarks := allowed && t.route.Private == nil && g.readsBody(&t, enc)",
-   "new": "\tmarks := false && allowed && t.route.Private == nil && g.readsBody(&t, enc)"
+   "old": "\tmarks := allowed && t.route.Private == nil && !t.route.Labels && g.readsBody(&t, enc)",
+   "new": "\tmarks := false && allowed && t.route.Private == nil && !t.route.Labels && g.readsBody(&t, enc)"
   },
   {
    "name": "E2 текст отказанного правилами лежит как набран (P-979)",
@@ -173,8 +173,8 @@
   {
    "name": "E28 перенос не заполняет личное из квитанции запроса",
    "file": "internal/view/pg.go",
-   "old": ", `\"actions\":`, `\"found\":`, `\"exposed\":`, `\"down\":`}",
-   "new": ", `\"actions\":`, `\"down\":`}"
+   "old": ", `\"actions\":`, `\"found\":`, `\"exposed\":`, `\"down\":`, `\"labelled\":`}",
+   "new": ", `\"actions\":`, `\"down\":`, `\"labelled\":`}"
   },
   {
    "name": "E29 правленый столбец exposed_after не виден",

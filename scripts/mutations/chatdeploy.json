@@ -736,6 +736,162 @@
    "file": "deploy/linux/install-chat.sh",
    "old": "    if status not in (302, 303, 307) or parse_qs(u.query).get(\"redirect_uri\") != [way_back(p)]:",
    "new": "    if parse_qs(u.query).get(\"redirect_uri\") != [way_back(p)] and to:"
+  },
+  {
+   "name": "E123 новый разговор — на модели, которой нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    shown = p.get(\"models\") if p.get(\"local_model\") else p.get(\"cloud_models\")\n",
+   "new": "    shown = p.get(\"models\")\n"
+  },
+  {
+   "name": "E124 своя модель ушла, а её имя осталось",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        for k in (\"local_model\", \"private_model\", \"models\", \"when_down\"):\n",
+   "new": "        for k in (\"local_model\",):\n"
+  },
+  {
+   "name": "E125 помощник остался на ушедшей модели",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        for k in (\"default_model\", \"agent_model\"):\n            if p.get(k) not in (p.get(\"cloud_models\") or []):",
+   "new": "        for k in (\"default_model\",):\n            if p.get(k) not in (p.get(\"cloud_models\") or []):"
+  },
+  {
+   "name": "E126 модель облака у помощника отнята",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "            if p.get(k) not in (p.get(\"cloud_models\") or []):\n                p.pop(k, None)",
+   "new": "            p.pop(k, None)"
+  },
+  {
+   "name": "E127 своя модель и отказ от неё вместе",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if any(x.startswith(\"local_model=\") for x in pairs):\n            bad(\"--local-model and --no-local-model together\")\n",
+   "new": ""
+  },
+  {
+   "name": "E128 облако без своей модели — группе, которой нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    p.setdefault(\"cloud_group\", \"cloud\" if own else \"\")",
+   "new": "    p.setdefault(\"cloud_group\", \"cloud\")"
+  },
+  {
+   "name": "E129 ни модели, ни облака",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if not p.get(\"cloud\"):\n            bad(\"--local-model URL",
+   "new": "        if False:\n            bad(\"--local-model URL"
+  },
+  {
+   "name": "E130 --model без своей модели",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if \"models\" in lists or given & {\"private_model\", \"when_down\"}:",
+   "new": "        if False:"
+  },
+  {
+   "name": "E131 --cloud-pictures при своей модели",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    elif \"cloud_pictures\" in given:",
+   "new": "    elif False:"
+  },
+  {
+   "name": "E132 помощник без модели",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if not agent:\n            bad(\"--agent-model ID: the model of the cloud",
+   "new": "        if False:\n            bad(\"--agent-model ID: the model of the cloud"
+  },
+  {
+   "name": "E133 модель помощника не записана",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if p.get(\"agent_model\") != agent:\n            p[\"agent_model\"] = agent\n            save(plan_path, p)\n    for what, name in ((\"--default-model\", p.get(\"default_model\", \"\")), (\"--agent-model\", p.get(\"agent_model\", \"\"))):\n        if name and shown",
+   "new": "        if p.get(\"agent_model\") != agent:\n            p[\"agent_model\"] = agent\n    for what, name in ((\"--default-model\", p.get(\"default_model\", \"\")), (\"--agent-model\", p.get(\"agent_model\", \"\"))):\n        if name and shown"
+  },
+  {
+   "name": "E134 модель, которой чат не показывает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if name and shown and name not in shown:\n            bad(\"%s %s: not a model the chat shows; it shows %s\" % (what, name, \", \".join(shown)))",
+   "new": "        if False:\n            pass"
+  },
+  {
+   "name": "E135 правило облака — группе без имени",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if p[\"cloud_group\"]:\n            groups.append({\"name\": \"cloud\"",
+   "new": "        if True:\n            groups.append({\"name\": \"cloud\""
+  },
+  {
+   "name": "E136 правило облака без группы — группе cloud",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"who\": \"cloud\" if p[\"cloud_group\"] else \"*\"",
+   "new": "\"who\": \"cloud\""
+  },
+  {
+   "name": "E137 правило не требует меток",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"private\": \"local\" if own else \"labels\"})",
+   "new": "\"private\": \"local\"})"
+  },
+  {
+   "name": "E138 правило своей модели, которой нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if own:\n        out.append({\"service\": \"llm\", \"who\": \"*\", \"route\": \"/local\"})",
+   "new": "    if True:\n        out.append({\"service\": \"llm\", \"who\": \"*\", \"route\": \"/local\"})"
+  },
+  {
+   "name": "E139 маршрут в облако без меток",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "            cloud[\"labels\"] = True\n",
+   "new": "            pass\n"
+  },
+  {
+   "name": "E140 картинки идут в облако без спроса",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if not base and p.get(\"cloud_pictures\") == \"1\":",
+   "new": "    if not base:"
+  },
+  {
+   "name": "E141 картинки пропущены навсегда",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    elif private.get(\"finds\") == FINDS:\n        private.pop(\"finds\")\n",
+   "new": ""
+  },
+  {
+   "name": "E142 виды находок администратора перезаписаны",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        private.setdefault(\"finds\", FINDS)\n",
+   "new": "        private[\"finds\"] = FINDS\n"
+  },
+  {
+   "name": "E143 ответу с метками нет пометки",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if any(r.get(\"private\") or r.get(\"labels\") for r in routes):",
+   "new": "    if any(r.get(\"private\") for r in routes):"
+  },
+  {
+   "name": "E144 чат соединён с маршрутом, которого нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    for there, path_, key_file, none, shown in ((own, \"/local\"",
+   "new": "    for there, path_, key_file, none, shown in ((True, \"/local\""
+  },
+  {
+   "name": "E145 чат берёт картинки, которых шлюз не пустит",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if p.get(\"cloud_pictures\") != \"1\":\n            can[\"vision\"] = False\n",
+   "new": ""
+  },
+  {
+   "name": "E146 заголовки разговоров просятся у облака",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        lines += [\"ENABLE_TITLE_GENERATION=False\", \"ENABLE_TAGS_GENERATION=False\", \"ENABLE_FOLLOW_UP_GENERATION=False\"]\n",
+   "new": ""
+  },
+  {
+   "name": "E147 правило для всех — не то, что просили",
+   "file": "deploy/linux/install-chat.sh",
+   "old": " if p[\"cloud_group\"] else r.get(\"who\") == \"*\"\n",
+   "new": " if p[\"cloud_group\"] else False\n"
+  },
+  {
+   "name": "E148 модель облака спрошена у своей",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if not p.get(\"local_model\"):\n        return \"cloud\"\n",
+   "new": ""
   }
  ]
 }

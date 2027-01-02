@@ -33,6 +33,7 @@ const (
 	whyRule    = "rule"     // ни одно правило не пускает человека на маршрут
 	whyLimit   = "limit"    // предел правила в сутки исчерпан
 	whyNoTools = "no-tools" // помощник чата остался без инструментов своих баз
+	whyPrivate = "private"  // личное, которое метками не закрыть, а своей модели нет (labels.go)
 )
 
 // stats — счёт шлюза.
@@ -45,6 +46,7 @@ type stats struct {
 	vouched   map[string]int64    // доверенная служба → переданных запросов людей, которых она назвала
 	exposed   map[string]int64    // вид находки → запросов, с которыми он ушёл в облако (exposed.go)
 	leaked    int64               // запросов, ушедших в облако с личным: с двумя видами — один
+	labelled  map[string]int64    // вид находки → запросов, в которых он ушёл в облако меткой (labels.go)
 	// Ответы моделей (answered): маршрут, куда ходил запрос и статус → ответов;
 	// они же и вид → токенов; маршрут и куда → сколько ждали ответа целиком.
 	answers map[[3]string]int64
@@ -127,7 +129,7 @@ func (s *stats) answered(route, to string, api API, status int, u *usageOut, too
 // refusals — все причины отказа, tokenKinds — все виды токенов, usualStatuses —
 // чем обычно отвечают API моделей: эти ряды есть и нулём (metrics.WithZeros).
 var (
-	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit, whyNoTools}
+	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit, whyNoTools, whyPrivate}
 	tokenKinds    = []string{"in", "cache", "out"}
 	usualStatuses = []string{"200", "400", "401", "403", "404", "413", "429", "500", "502", "503", "504", "529"}
 )
@@ -186,6 +188,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 	}
 	refused, upstream, unwritten := labeled("why", s.refused, refusals...), labeled("route", s.upstream, routes...), labeled("step", s.unwritten, StepRequest, StepResponse)
 	vouched, exposed, leaked := labeled("via", s.vouched, services...), labeled("kind", s.exposed, allFinds...), s.leaked
+	hidden := labeled("kind", s.labelled, slices.Sorted(maps.Keys(labelOf))...)
 	three := func(third string, m map[[3]string]int64, known [][3]string) []metrics.Sample {
 		out := make([]metrics.Sample, 0, len(m))
 		for k, v := range metrics.WithZeros(m, known...) {
@@ -199,7 +202,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 		took = append(took, s.took[k].Samples([][2]string{{"route", k[0]}, {"to", k[1]}})...)
 	}
 	s.mu.Unlock()
-	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten, vouched, exposed, answers, tokens} {
+	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten, vouched, exposed, hidden, answers, tokens} {
 		sort.Slice(x, func(i, j int) bool { return labelKey(x[i]) < labelKey(x[j]) })
 	}
 	g.mu.Lock()
@@ -208,10 +211,11 @@ func (g *Gateway) Metrics() []metrics.Family {
 	fams := append([]metrics.Family{
 		metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1),
 		{Name: "esgate_requests_total", Help: "requests to the models forwarded after their request receipt, by route and where they went (cloud or local)", Type: metrics.Counter, Samples: fwd},
-		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written), rule (no rule of the rules file lets the person use the route), limit (the person has used the requests a day their rule allows); a refusal by rule or limit has its receipts", Type: metrics.Counter, Samples: refused},
+		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written), rule (no rule of the rules file lets the person use the route), limit (the person has used the requests a day their rule allows), no-tools (the chat's assistant has lost all its systems), private (what no label can stand for, on a route without a local model); a refusal by rule, limit, no-tools or private has its receipts", Type: metrics.Counter, Samples: refused},
 		{Name: "esgate_requests_vouched_total", Help: "requests forwarded for people a service named (Open WebUI), by via: the service; they are in esgate_requests_total too", Type: metrics.Counter, Samples: vouched},
 		{Name: "esgate_private_to_cloud_total", Help: "requests that went to a cloud model with something private in them, by kind (iin, card, phone...): through a route without a local model, past the gateway (telemetry) or from the browser; one whose connection broke off before an answer may have got there and counts too; a request with two kinds is counted in both", Type: metrics.Counter, Samples: exposed},
 		metrics.One("esgate_private_to_cloud_requests_total", "requests that went to a cloud model with something private in them, or may have gone (the connection broke off before an answer), each counted once", metrics.Counter, float64(leaked)),
+		{Name: "esgate_private_labelled_total", Help: "requests that went to a cloud model with labels in place of something private, by kind: a route with labels; a request with two kinds is counted in both", Type: metrics.Counter, Samples: hidden},
 		{Name: "esgate_upstream_failures_total", Help: "requests the model API did not answer, by route: there was no connection, or it broke off before an answer", Type: metrics.Counter, Samples: upstream},
 		{Name: "esgate_answers_total", Help: "answers of the models, by route, where the request went (cloud or local) and the HTTP status; a model that gave no answer is in esgate_upstream_failures_total", Type: metrics.Counter, Samples: answers},
 		{Name: "esgate_answer_seconds", Help: "how long an answer without an error took, from the moment the request reached the gateway to the last piece of the answer, by route and where the request went; none for telemetry: it tells of a whole turn of an agent", Type: metrics.Histogram, Samples: took},

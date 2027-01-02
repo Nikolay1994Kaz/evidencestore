@@ -27,14 +27,14 @@
   {
    "name": "G4 запрос без правила проверяется на личное",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && g.privacy != nil && t.route.Private != nil {",
-   "new": "if g.privacy != nil && t.route.Private != nil {"
+   "old": "if allowed && g.privacy != nil && (t.route.Private != nil || t.route.Labels) {",
+   "new": "if g.privacy != nil && (t.route.Private != nil || t.route.Labels) {"
   },
   {
    "name": "G5 уведённый к локальной модели — «проверен»",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\t\tchecked = false\n\t\t\ttext := parsed.Text\n",
-   "new": "\t\t\ttext := parsed.Text\n"
+   "old": "\t\tchecked = ex.private == nil && hid == nil\n",
+   "new": "\t\tchecked = hid == nil\n"
   },
   {
    "name": "G6 маршрут local не в квитанции",
@@ -57,8 +57,8 @@
   {
    "name": "G9 отказ правил без квитанций",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\twritten, err := g.receipt(who.name, StepRequest, ex.start, rb)",
-   "new": "\twritten, err := false, error(nil)"
+   "old": "\tg.stats.add(&g.stats.refused, why)\n\twritten, err := g.receipt(ex.user, StepRequest, ex.start, rb)",
+   "new": "\tg.stats.add(&g.stats.refused, why)\n\twritten, err := false, error(nil)"
   },
   {
    "name": "G10 отдел человека со своим токеном не доходит до правил",
@@ -117,8 +117,8 @@
   {
    "name": "G19 private у маршрута без локальной модели принимается",
    "file": "internal/llmgate/rules.go",
-   "old": "if r.Private == nil && !r.Local {",
-   "new": "if r.Private == nil && !r.Local && false {"
+   "old": "case x.Private == policy.PrivateLocal && r.Private == nil:",
+   "new": "case false && x.Private == policy.PrivateLocal && r.Private == nil:"
   },
   {
    "name": "G20 маршрут, которого нет у шлюза, принимается",
@@ -207,8 +207,8 @@
   {
    "name": "W13 таблицы версии 2 не переносятся",
    "file": "internal/view/pg.go",
-   "old": "\tcase 1, 2, 3, 4, 5, 6:\n\t\tif err := p.migrate(c, version); err != nil {",
-   "new": "\tcase 1, 3, 4, 5, 6:\n\t\tif err := p.migrate(c, version); err != nil {"
+   "old": "\tcase 1, 2, 3, 4, 5, 6, 7:\n\t\tif err := p.migrate(c, version); err != nil {",
+   "new": "\tcase 1, 3, 4, 5, 6, 7:\n\t\tif err := p.migrate(c, version); err != nil {"
   },
   {
    "name": "W14 отказ — ошибка сотрудника (в памяти)",

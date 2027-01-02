@@ -649,6 +649,7 @@ The other metrics:
 | `esgate_down_to_local_total` | counter | Requests that the office's own model answered because the cloud was down, by `route` and `why`: `unreachable`, `status 529` and the like, `overloaded`, or `sticky` for an agent's conversation that stays with that model. They count in `esgate_requests_total` too, as `to="local"` |
 | `esgate_refused_total` | counter | Refused requests, by `why`, see below |
 | `esgate_private_to_cloud_requests_total` | counter | Requests that went to a cloud model with something private in them, or may have gone: the connection broke off before an answer. Each counts once, however many kinds it holds |
+| `esgate_private_labelled_total` | counter | Requests that went to a cloud model with [labels](private-requests.md#labels-in-place-of-private-data) in place of what is private, by `kind`. A request with two kinds counts in both. They are not in the two metrics of private data in the cloud |
 | `esgate_requests_vouched_total` | counter | Requests for people whom a service named, by `via`: the service, such as Open WebUI. They count in `esgate_requests_total` too |
 | `esgate_requests_in_flight` | gauge | Requests that the gateway handles at the moment |
 | `esgate_requests_limit`, `esgate_requests_limit_per_person` | gauge | `max_requests` and `max_requests_per_person` |
@@ -665,6 +666,7 @@ A route marked `local` counts as `to="local"`. So does a service request of Open
 | `receipt` | The receipt of the request could not be written |
 | `rule`, `limit` | No [rule](rules.md) lets the person use the route, or the requests of the day are used up. These two leave receipts |
 | `no-tools` | A question to an [assistant of the chat](chat.md#when-a-system-is-missing) that has none of its systems: they are not open to the person, or their servers do not answer. It leaves a receipt |
+| `private` | The request holds something that [no label can stand for](private-requests.md#what-no-label-can-stand-for), and the route has no model of the office's own. It leaves a receipt |
 
 ## The manager's page
 

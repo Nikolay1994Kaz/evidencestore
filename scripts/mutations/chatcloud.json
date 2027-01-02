@@ -88,8 +88,8 @@
   {
    "name": "C14 страница: отбор refused отвергнут",
    "file": "internal/view/server.go",
-   "old": "\tcase \"\", \"local\", \"cloud\", \"refused\", routeExposed:\n",
-   "new": "\tcase \"\", \"local\", \"cloud\", routeExposed:\n"
+   "old": "\tcase \"\", \"local\", \"cloud\", \"refused\", routeExposed, routeLabelled:\n",
+   "new": "\tcase \"\", \"local\", \"cloud\", routeExposed, routeLabelled:\n"
   },
   {
    "name": "C15 счёт отказов в памяти",
@@ -130,8 +130,8 @@
   {
    "name": "C21 таблицы версии 3 не переносятся",
    "file": "internal/view/pg.go",
-   "old": "\tcase 1, 2, 3, 4, 5, 6:\n\t\tif err := p.migrate(c, version); err != nil {",
-   "new": "\tcase 1, 2, 4, 5, 6:\n\t\tif err := p.migrate(c, version); err != nil {"
+   "old": "\tcase 1, 2, 3, 4, 5, 6, 7:\n\t\tif err := p.migrate(c, version); err != nil {",
+   "new": "\tcase 1, 2, 4, 5, 6, 7:\n\t\tif err := p.migrate(c, version); err != nil {"
   },
   {
    "name": "C22 перенос версии 3 вычитает отказы из ошибок второй раз",

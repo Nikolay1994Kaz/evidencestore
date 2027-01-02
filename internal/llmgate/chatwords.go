@@ -42,7 +42,11 @@ type chatWords struct {
 	// личное (%s — виды через запятую) или разговор уже у своей модели.
 	// noteDown — облако недоступно (down.go).
 	noteFound, noteSticky, noteDown string
-	kinds                           map[string]string
+	// noteLabels — пометка в конце ответа облака: личное нового вопроса ушло метками
+	// (labels.go). withheld — отказ: меткой его не закрыть, а своей модели нет. В обеих
+	// %s — виды.
+	noteLabels, withheld string
+	kinds                map[string]string
 	// agentShut, agentDown — помощник остался без всех своих баз (chatagent.go):
 	// они человеку не открыты или чат до них не дошёл. noteShut, noteGone — то же о
 	// части баз, в конце ответа. Первое %s — какие.
@@ -67,6 +71,8 @@ var chatLanguages = map[string]*chatWords{
 		noteFound:  "— Answered by our own model: the conversation has what is not sent to the cloud (%s). To ask the cloud, start a new conversation without it.",
 		noteSticky: "— Answered by our own model: earlier in this conversation there was what is not sent to the cloud. To ask the cloud, start a new conversation.",
 		noteDown:   "— Answered by our own model: the cloud does not answer right now. Your next questions go to the cloud again as soon as it does.",
+		noteLabels: "— What is private (%s) did not go to the cloud: labels stood for it there, and the values were put into the answer here.",
+		withheld:   "The question was not sent: the conversation has what does not go to the cloud (%s). Start a new conversation without it. If this is a mistake, tell your administrator%s.",
 		agentShut:  "This assistant works with systems that are not open to you: %s. Choose another model or ask your administrator%s.",
 		agentDown:  "The assistant cannot reach its systems right now (%s), and it must not answer for them from memory. Try again in a few minutes. If that does not help, tell your administrator%s.",
 		noteShut:   "— Without %s: not open to you, so nothing in this answer comes from there.",
@@ -74,7 +80,7 @@ var chatLanguages = map[string]*chatWords{
 		kinds: map[string]string{
 			FindSecret: "a password or key", FindIIN: "an IIN", FindCard: "a card number", FindIBAN: "an account number",
 			FindPhone: "a phone number", FindDoc: "a passport number", FindEmail: "an email address",
-			FindMarker: "a confidentiality mark", FindTerm: "a word from the company's list", FindAttachment: "an attachment",
+			FindMarker: "a confidentiality mark", FindTerm: "a word from the company's list", FindAttachment: "a picture, a sound or a file",
 			FindListed: "a name or number from the company's lists", FindTemplate: "text of a company's template",
 			reasonCompressed: "a request the gateway could not read", reasonUnreadable: "a request the gateway could not read",
 		},
@@ -90,6 +96,8 @@ var chatLanguages = map[string]*chatWords{
 		noteFound:       "— Ответила наша модель: в разговоре есть то, что не отправляется в облако (%s). Чтобы спросить облако, начните новый разговор без этих данных.",
 		noteSticky:      "— Ответила наша модель: раньше в этом разговоре было то, что не отправляется в облако. Чтобы спросить облако, начните новый разговор.",
 		noteDown:        "— Ответила наша модель: облако сейчас не отвечает. Как только оно ответит, следующие вопросы снова пойдут туда.",
+		noteLabels:      "— Личное (%s) в облако не ушло: там вместо него стояли метки, а значения подставлены в ответ уже здесь.",
+		withheld:        "Вопрос не отправлен: в разговоре есть то, что не уходит в облако (%s). Начните новый разговор без этого. Если это ошибка, сообщите администратору%s.",
 		agentShut:       "Этот помощник работает с системами, которые вам не открыты: %s. Выберите другую модель или обратитесь к администратору%s.",
 		agentDown:       "Помощник сейчас не может подключиться к своим системам (%s), а отвечать за них по памяти он не должен. Попробуйте через несколько минут. Не поможет — сообщите администратору%s.",
 		noteShut:        "— Без %s: вам это не открыто, и данных оттуда в ответе нет.",
@@ -97,7 +105,7 @@ var chatLanguages = map[string]*chatWords{
 		kinds: map[string]string{
 			FindSecret: "пароль или ключ", FindIIN: "ИИН", FindCard: "номер карты", FindIBAN: "номер счёта",
 			FindPhone: "номер телефона", FindDoc: "номер паспорта", FindEmail: "адрес почты",
-			FindMarker: "гриф", FindTerm: "слово из списка компании", FindAttachment: "вложение",
+			FindMarker: "гриф", FindTerm: "слово из списка компании", FindAttachment: "картинка, звук или файл",
 			FindListed: "имя или номер из списков компании", FindTemplate: "текст шаблона компании",
 			reasonCompressed: "запрос, который шлюз не смог прочитать", reasonUnreadable: "запрос, который шлюз не смог прочитать",
 		},
@@ -207,6 +215,9 @@ func (g *Gateway) chatRefusalOfService(err error) string {
 // должен знать, кто ответил. Только вопрос из чата — запрос доверенной службы
 // (via) Chat Completions: так говорит Open WebUI. "" — пометки нет.
 //
+// Ответ облака на вопрос, личное которого ушло метками, — о том же: человек видит в
+// ответе настоящие значения и должен знать, что облако их не видело.
+//
 // Следом — чего в ответе помощника с базами нет (chatagent.go): об этом сказано и без
 // ChatNote.
 func (g *Gateway) noteFor(ex *exchange, who person) string {
@@ -214,10 +225,37 @@ func (g *Gateway) noteFor(ex *exchange, who person) string {
 		return ""
 	}
 	note := ""
-	if g.noteWords != nil && (ex.private != nil || ex.down != nil) {
+	switch {
+	case g.noteWords == nil:
+	case ex.private != nil || ex.down != nil:
 		note = g.noteOf(ex.private)
+	case len(ex.hidden) > 0:
+		note = "\n\n*" + fmt.Sprintf(g.noteWords.noteLabels, g.noteWords.kindsText(ex.hidden)) + "*"
 	}
 	return note + g.agentNote(who, ex.lost)
+}
+
+// kindsText — виды находок словами, через запятую.
+func (w *chatWords) kindsText(kinds []string) string {
+	var out []string
+	for _, k := range kinds {
+		name := w.kinds[k]
+		if name == "" {
+			name = k
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// withheldText — слова отказа refuseWithheld: сотруднику из чата — на языке чата.
+func (g *Gateway) withheldText(who person, kinds []string) string {
+	if w := g.chat; w != nil && who.via != "" {
+		return fmt.Sprintf(w.withheld, w.kindsText(kinds), g.contactOf())
+	}
+	return fmt.Sprintf("this request holds what does not go to the cloud and what no label can stand for there (%s), and the gateway knows no model of the office's own to answer it: take it out and start a new conversation, or ask your administrator", chatLanguages["en"].kindsText(kinds))
 }
 
 // noteOf — слова пометки: что нашлось (виды, без значений), что разговор уже у
@@ -231,15 +269,9 @@ func (g *Gateway) noteOf(p *PrivateNote) string {
 	} else if len(p.Found) > 0 {
 		var kinds []string
 		for _, f := range p.Found {
-			k := w.kinds[f.Kind]
-			if k == "" {
-				k = f.Kind
-			}
-			if !slices.Contains(kinds, k) {
-				kinds = append(kinds, k)
-			}
+			kinds = append(kinds, f.Kind)
 		}
-		text = fmt.Sprintf(w.noteFound, strings.Join(kinds, ", "))
+		text = fmt.Sprintf(w.noteFound, w.kindsText(kinds))
 	}
 	return "\n\n*" + text + "*"
 }

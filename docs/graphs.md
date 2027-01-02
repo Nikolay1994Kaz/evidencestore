@@ -26,7 +26,7 @@ Twenty minutes of a working day played on a test stand. In the first red band on
 | Page | Questions it answers |
 |---|---|
 | Office: overview | Does every program run? Does the cloud answer? Does something wait for a person? Did private data leave? Is the disk filling up? |
-| Requests to models | How many requests went to the cloud and how many to your own model? How long did people wait? How many tokens did it take? Whom did the gateway refuse, and why? |
+| Requests to models | How many requests went to the cloud and how many to your own model? How long did people wait? How many tokens did it take? What private data went to the cloud, and what went as [labels](private-requests.md#labels-in-place-of-private-data)? Whom did the gateway refuse, and why? |
 | Actions of agents | What did the agents change in each system, how many rows, and what did the rules stop? How long do requests wait for a person's decision? |
 | Evidence store | Is the chain intact? When was the last time-stamp? Does every source send its records? |
 

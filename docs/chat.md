@@ -10,6 +10,7 @@
 - [Before you start](#before-you-start)
 - [The chat in one run](#the-chat-in-one-run)
 - [The cloud for the chat](#the-cloud-for-the-chat)
+- [An office without a model of its own](#an-office-without-a-model-of-its-own): labels in place of what is private
 - People: [accounts](#people-and-groups), [people without an entry](#people-without-an-entry-and-groups-of-open-webui), [people who register themselves](#people-register-themselves)
 - [Sign in with the company's account](#sign-in-with-the-companys-account): Google Workspace, Microsoft 365, a server of your own, [personal mailboxes](#personal-mailboxes), [when a person leaves](#when-a-person-leaves)
 - [Documents and knowledge bases](#documents-and-knowledge-bases)
@@ -39,6 +40,7 @@ flowchart LR
 - **One group** of the chat may ask the cloud, up to a number of questions a day for each person.
 - **A private question** to the cloud goes to the office's own model instead ([Private requests](private-requests.md)).
 - **While the cloud does not answer**, the office's own model answers the questions to it ([While the cloud does not answer](#while-the-cloud-does-not-answer)).
+- **An office without a model of its own** has the cloud alone. In place of what is private the cloud then gets labels such as `[IIN-1]`, and the person reads the real values ([An office without a model of its own](#an-office-without-a-model-of-its-own)).
 - **The journal.** In the gateway's [users file](people-and-tokens.md) the chat is a *service* named `webui`. With each request it names the employee by email, and the receipt is under that employee's name, with `"via": "webui"`. The [manager's page](manager-page.md) marks these rows «через чат» (through the chat).
 
 ## Before you start
@@ -47,7 +49,7 @@ You need, on one Linux machine:
 
 - the gateway, installed with a name: `install-server.sh --name` or `--letsencrypt` ([Install on Linux](install-linux.md)). The chat calls the gateway by the name in its certificate;
 - Docker (Debian, Ubuntu: `apt install docker.io`);
-- the office's own model, which speaks Chat Completions: Ollama, LiteLLM, vLLM. Without TLS it has to be on this same machine.
+- the office's own model, which speaks Chat Completions: Ollama, LiteLLM, vLLM. Without TLS it has to be on this same machine. An office that has none [begins with the cloud alone](#an-office-without-a-model-of-its-own).
 
 **The certificate.** The employees' browsers have to trust the server's certificate. With Let's Encrypt they do. If the installer made the certificate, a Windows machine that `essetup` [set up](employees-machines.md) trusts it. Give `office-ca.crt` to any other machine.
 
@@ -188,6 +190,61 @@ sudo ./install-chat.sh --local-when-down
 ```
 
 `--no-local-when-down` turns it off. Name the cloud's models with `--cloud-model`: they then stay in the chat's list also when the gateway was restarted while the cloud was down.
+
+## An office without a model of its own
+
+A model of your own needs a server with a video card. Without one the chat works with a model in the cloud alone, and what is private still does not go there: the cloud gets a *label* in its place, and the gateway puts the real value back into the answer.
+
+```sh
+sudo ./install-chat.sh --admin admin@office.example --cloud https://api.openai.com/v1 --cloud-key openai.key \
+    --cloud-model gpt-5.2 --cloud-limit 50 --term "Romashka LLP"
+```
+
+| Who | What they write or see |
+|---|---|
+| **The person writes** | Write to the client: IIN 900101300017, phone +7 701 123 45 67 |
+| **The cloud gets** | Write to the client: IIN [IIN-1], phone [PHONE-1] |
+| **The cloud answers** | Dear client, we will call you at [PHONE-1] … |
+| **The person reads** | Dear client, we will call you at +7 701 123 45 67 … |
+
+Under such an answer is a note:
+
+> *— What is private (an IIN, a phone number) did not go to the cloud: labels stood for it there, and the values were put into the answer here.*
+
+With `--language ru` the labels are in Russian: `[ИИН-1]`, `[ТЕЛЕФОН-1]`.
+
+- **Everybody in the chat may ask the cloud,** up to `--cloud-limit` questions a day each: without it the chat would have nothing to answer with. `--cloud-group Staff` leaves it to one group, and `--no-cloud-group` opens it to all again.
+- **The whole conversation goes with labels:** the history, the text of attached documents, and the rows that [the assistant with the databases](#the-databases-in-the-chat) has read. When the assistant looks for a customer by phone, the model writes the label, and the database gets the real number.
+- **The gateway's journal has the labels too,** and no value. The [manager's page](manager-page.md) shows what the cloud was asked, as the cloud saw it.
+- **A conversation has its first question for a title,** and no tags or follow-up questions: Open WebUI would ask the cloud for each of them, at the person's expense.
+
+### What the labels hide, and what not
+
+| In a question | What happens |
+|---|---|
+| An IIN, a card, an account, a phone, a passport number, a password or a key | A label goes in its place |
+| A word of `--term`, a name or a number of [the company's lists](private-requests.md#the-companys-lists-and-templates) | A label goes in its place |
+| **Any other name, address or sum** | **It goes to the cloud as it is.** The gateway does not know that "Aigerim Sapar" is a customer until she is on a list |
+| A confidentiality mark, the text of a company's template | The question is refused: a label stands for a word, not for a whole document |
+| A picture, a photo, a scan, a sound | Refused: the gateway does not see what is on it. The chat does not let people attach pictures |
+
+The names are the weak place. Before you open such a chat to everybody, [make a list](private-requests.md#the-companys-lists-and-templates) of your customers from Excel or 1C: one command turns it into a file of hashes.
+
+Who works with pictures that have nothing private on them can let them through with `--cloud-pictures`. Then a photo of a passport goes through as well.
+
+A person whose question was refused reads why:
+
+> The question was not sent: the conversation has what does not go to the cloud (a confidentiality mark). Start a new conversation without it. If this is a mistake, tell your administrator: IT, ext. 204.
+
+**What the model cannot do with a label.** It writes letters, tables and requests to the database, and it can tell that two places have the same value. It cannot count with a number that it does not see, tell a date of birth from an IIN or rewrite a phone in another form. It also leaves a label in the address of a web page: otherwise an answer could carry the value to a stranger's site. More about it is in [Labels](private-requests.md#labels-in-place-of-private-data).
+
+### When the office gets a model of its own
+
+```sh
+sudo ./install-chat.sh --local-model http://127.0.0.1:11434 --model qwen3:8b --private-model qwen3:8b --cloud-group Staff
+```
+
+Private questions then go to that model, and there are no labels any more. `--no-local-model` goes back to the cloud alone.
 
 ## People and groups
 
@@ -364,11 +421,21 @@ An employee in the chat reads one short sentence when the gateway refuses a ques
 | The [assistant with the databases](#the-databases-in-the-chat) has no system that is open to the person | "This assistant works with systems that are not open to you: pg-shop. Choose another model or ask your administrator: IT, ext. 204." |
 | The assistant reaches none of its systems | "The assistant cannot reach its systems right now (pg-shop), and it must not answer for them from memory. Try again in a few minutes. If that does not help, tell your administrator: IT, ext. 204." |
 
+In an [office without a model of its own](#an-office-without-a-model-of-its-own) there is one more: the question holds what no label can stand for.
+
+| Why | What the employee reads |
+|---|---|
+| A confidentiality mark, the text of a template, a picture, or a request that the gateway cannot read | "The question was not sent: the conversation has what does not go to the cloud (a confidentiality mark). Start a new conversation without it. If this is a mistake, tell your administrator: IT, ext. 204." |
+
 When a question to the cloud was answered by the office's own model, a note ends the answer:
 
 > *— Answered by our own model: the conversation has what is not sent to the cloud (an IIN, a card number). To ask the cloud, start a new conversation without it.*
 
 Later in the same conversation the note says that there was something private earlier. The note names kinds, never values.
+
+Where labels stood for what is private, the note is this one. It comes under the answer to the question that had it, and not under the next ones:
+
+> *— What is private (an IIN, a phone number) did not go to the cloud: labels stood for it there, and the values were put into the answer here.*
 
 While the cloud does not answer, the note is another one:
 
@@ -386,9 +453,9 @@ Three settings of `gate.json` control this. The installer writes them from `--la
 |---|---|---|
 | `chat_language` | `en`, `ru` | The language of the sentences and of the note. Without it, the chat's people read the long messages, and the note is in English |
 | `chat_contact` | Text, up to 200 characters, one line | Whom to ask. Needs `chat_language` |
-| `chat_note` | `true`, `false` | The note under an answer of the office's own model. Needs a route with `private` |
+| `chat_note` | `true`, `false` | The note under an answer of the office's own model, or under one where labels stood for what is private. Needs a route with `private` or `labels` |
 
-`esgate -check` prints all three, and warns when the note is on and no route has `private`.
+`esgate -check` prints all three, and warns when the note is on and no route has `private` or `labels`.
 
 **When there is no note.** The gateway adds the note to an answer with status `200` that is not compressed. A stream gets it as a piece of its own before `data: [DONE]`. There is no note:
 
@@ -404,7 +471,7 @@ The response receipt keeps the model's answer without the note, with `"note": tr
 
 - **The models' names and descriptions** (Settings > Models). Name the office's model so that "our own model" in the sentences is plain: "Our model. Runs on the office's server: your questions do not leave the office." Describe the cloud's: "The cloud. Questions with personal data are answered by our own model, with a note under the answer."
 - **A banner** above the chat (`WEBUI_BANNERS`, in `extra.env`). The [example file](../configs/open-webui.chat.env.example) has one. In a chat installed by hand, a banner saved in Settings > Interface > Banners wins over the variable while `ENABLE_PERSISTENT_CONFIG` is on, its default. Do not promise that pictures are checked: the gateway looks inside them only when `finds` of `private` names `attachment`, and otherwise a scan goes to the cloud.
-- **A memo**, for example:
+- **A memo** for an office with a model of its own, for example:
   - The chat has two models. Our model runs on the office's server: what you ask it does not leave the office. The cloud is a stronger model on the internet, with a limit of questions a day.
   - A question with personal data (an IIN, the number of a card, an account, a phone or a passport), a password, a mark "confidential" or a word from the company's list is answered by our model, even when you chose the cloud. A note under the answer says so. Pictures and scans are not checked: do not send them to the cloud.
   - After such a question the conversation stays with our model. To ask the cloud, start a new conversation without that data.
@@ -413,6 +480,8 @@ The response receipt keeps the model's answer without the note, with `"note": tr
   - Questions and answers are recorded, and your manager sees them. Write in the chat what you would write in work email.
   - If the chat refuses and you do not see why, ask the administrator.
   - The assistant with the databases changes real records under your name. Say exactly what to change. If it says "done" and it matters, look into the system.
+
+  Without a model of your own, put these in place of the lines about the two models: "The model is on the internet. In place of an IIN, a card, a phone, a passport, a password and the words of our list it gets a label, and you read the real value. A customer's name that is not on our list goes there as you wrote it. Pictures and documents marked confidential are not sent."
 
 ## The databases in the chat
 
@@ -520,6 +589,8 @@ Nobody had to write "go on": the assistant went on by itself.
 
 A task on a model of the cloud may read a customer's phone number. The gateway finds it in the next request and sends that request to the office's own model instead. That model takes the task over from there with the same tools, no step is lost, and the note under the answer says why. So `--private-model` has to be able to work with tools too: the installer checks both.
 
+In an [office without a model of its own](#an-office-without-a-model-of-its-own) the task stays with the cloud, and the phone goes there as `[PHONE-1]`. When the model writes this label into its next request to the database, the database gets the real number.
+
 ### Not every model can
 
 Some models answer from memory instead of calling a tool, write the call as text, or look for a way around a refusal. The installer finds it out before your people do. When a server or another model is connected, it gives the model training tools that go nowhere and five tasks, three times each, through the gateway:
@@ -600,22 +671,24 @@ The first command deletes the service and the container. The chat's data and set
 | Option | Default | What it does |
 |---|---|---|
 | `--admin EMAIL` | needed at the first run | The chat's first administrator. The installer makes the account and prints its password |
-| `--local-model URL` | needed at the first run | The office's own model, without a path: `http://127.0.0.1:11434` (Ollama), `http://127.0.0.1:4000` (LiteLLM). Plain HTTP only to this machine |
+| `--local-model URL` | needed at the first run, unless there is `--cloud` | The office's own model, without a path: `http://127.0.0.1:11434` (Ollama), `http://127.0.0.1:4000` (LiteLLM). Plain HTTP only to this machine |
+| `--no-local-model` | | The office has no model of its own any more: the chat goes on [with the cloud alone](#an-office-without-a-model-of-its-own) |
 | `--local-model-key FILE` | none | A file with the local model's key, one line |
 | `--model ID` | all that the local model lists | A model of the office to show in the chat. Give it once for each |
 | `--default-model ID` | the first `--model` | The model a new conversation starts with. It may be the cloud's |
 | `--cloud URL` | no cloud | A model API that speaks Chat Completions, with its path: `https://api.openai.com/v1` |
 | `--cloud-key FILE` | needed with `--cloud` | A file with the cloud's key, one line |
 | `--cloud-model ID` | all that the API lists | A model of the cloud to show in the chat. Give it once for each |
-| `--private-model ID` | needed with `--cloud` | The office's model that answers instead of the cloud, by the name the local model lists |
+| `--private-model ID` | needed with `--cloud` and `--local-model` together | The office's model that answers instead of the cloud, by the name the local model lists |
 | `--local-when-down`, `--no-local-when-down` | on for a cloud that this run adds | That model also answers [while the cloud does not](#while-the-cloud-does-not-answer) |
-| `--cloud-group NAME` | `cloud` | The group of the chat whose people may ask the cloud |
+| `--cloud-group NAME`, `--no-cloud-group` | `cloud`; everybody in an office without a model of its own | The group of the chat whose people may ask the cloud, or everybody |
 | `--cloud-limit N` | 50 | Questions a day to the cloud for each of them, 1 to 1,000,000 |
+| `--cloud-pictures`, `--no-cloud-pictures` | off | In an office without a model of its own: pictures go to the cloud, [whatever is on them](#what-the-labels-hide-and-what-not) |
 | `--database NAME`, `--no-database NAME` | none | A server of `install-mcp.sh` that [the chat's assistant](#the-databases-in-the-chat) works with, or no longer. Give it once for each |
 | `--agent-model ID` | the model of a new conversation | The model the assistant works on, one of those the chat shows |
 | `--agent-steps N` | 30 | How many times one question may go back to the model with the results of tools, 1 to 1,000 |
 | `--check-agent ID` | | Checks whether a model [can work with tools](#not-every-model-can). Changes nothing, and goes alone |
-| `--term WORD` | none | A word of the company that makes a question private, at least 3 letters. Give it once for each. These words take the place of the ones this installer was given before |
+| `--term WORD` | none | A word of the company that makes a question private, at least 3 letters: the question goes to the office's own model, or a label stands for the word. Give it once for each. These words take the place of the ones this installer was given before |
 | `--no-term` | | Takes this installer's words off. Words of `install-server.sh` and words written by hand stay. If the server's installer is older and has not recorded its own words, nothing is taken off, and the output says why |
 | `--domain DOMAIN`, `--no-domain` | the domain of `--admin`; none if that is a public mail service | The domain of the people's emails: they need no line on the users file. Without a domain only people on that file may ask |
 | `--name NAME` | the server's first name | How the browsers call the chat: a name of the server's certificate |
@@ -683,7 +756,7 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
    }
    ```
 
-   With Ollama behind `private`, name its model too, `"private_model": "qwen3:8b"`: Ollama answers only to its own names ([Private requests](private-requests.md)). `when_down` lets the same model answer [while the cloud does not](#while-the-cloud-does-not-answer).
+   With Ollama behind `private`, name its model too, `"private_model": "qwen3:8b"`: Ollama answers only to its own names ([Private requests](private-requests.md)). `when_down` lets the same model answer [while the cloud does not](#while-the-cloud-does-not-answer). An office without a model of its own has one route, with [labels](#an-office-without-a-model-of-its-own): `{"path": "/cloud", "api": "openai", "upstream": "https://api.openai.com/v1", "labels": true}`.
 
 4. **Write the rules** into the file that `policy` of `gate.json` names:
 
@@ -729,7 +802,7 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
 
 6. **Check:** `esgate -check` names the service, its addresses, its domain and its groups.
 
-**Without `private` on the cloud's route,** the requests for titles and tags have nowhere else to go. They go to the cloud and count against the limit.
+**Without `private` on the cloud's route,** the requests for titles and tags have nowhere else to go. They go to the cloud and count against the limit. Turn them off: `ENABLE_TITLE_GENERATION`, `ENABLE_TAGS_GENERATION` and `ENABLE_FOLLOW_UP_GENERATION`, each `False`.
 
 **What goes past the gateway.** The headers of Open WebUI (`X-OpenWebUI-*`) and the service's token do not. The key in `Authorization` does. A request that goes to the office's model instead of the cloud has none of the client's credentials.
 
@@ -747,6 +820,8 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
 | `would change nothing: write the rule for /cloud there yourself` | The gateway's rules were changed by hand, and the installer leaves them alone | [Change the rule](rules.md) yourself, or add `--force` |
 | A picture in an answer is not shown, or a page that the model has made does not react | The page loads only from the chat's own server | It is so on purpose: [What an answer can load](#what-an-answer-can-load) |
 | The chat shows no models | The chat does not reach the gateway, or the gateway does not trust the service | `journalctl -u esgate`: the log names who was refused and why |
+| A label such as `[IIN-1]` is left in an answer | It stands in the address of a web page, or the model has made up a label that was not in the conversation | [Labels](private-requests.md#labels-in-place-of-private-data) says why. Ask for the value itself, not for a link |
+| "The question was not sent: the conversation has what does not go to the cloud" | Something in the conversation that no label can stand for: the sentence names it | Start a new conversation without it. If it is a word of an ordinary text, look at [what counts as private](private-requests.md#what-counts-as-private) |
 | "Your chat account has no access to the AI" | The email is of another domain, or its name belongs to somebody else on the users file | Correct the email in the chat, or add `email` to the person's line |
 | "This model is not open to you" for a person of the group | The group's name in the chat is not the one in the rules, or it has a comma or a `%` | Compare the names. The gateway's log says `the groups a service named are not taken`, with the reason, when it could not read them (at most 20 such lines a minute) |
 | `the gateway could not reach the model API` | The cloud does not answer, and nothing answers in its place | `--local-when-down`, or wait. The gateway's log names the address and the reason |

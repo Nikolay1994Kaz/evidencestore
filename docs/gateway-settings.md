@@ -210,7 +210,8 @@ Without `routes` the gateway serves these three:
 | `private` | URL | none | The base address of the office's own model for [private requests](private-requests.md), on the same terms as `upstream`. With it the gateway checks every request of the route before it leaves |
 | `private_model` | string | the name the client asked for | The model's name at `private`: 1 to 200 printable characters. For a local model that answers only to its own names. It needs `private` |
 | `when_down` | `local` | none: the client gets the error | While the API at `upstream` does not answer, every request of the route goes to the model at `private`: [When the cloud does not answer](llm-gateway.md#when-the-cloud-does-not-answer). It needs `private` |
-| `local` | true or false | `false` | The model at `upstream` stands on the office's own server. The receipts and the [manager's page](manager-page.md) then say «Локально» (local) and not «Облако» (cloud). Not together with `private` |
+| `labels` | true or false | `false` | The cloud gets [labels](private-requests.md#labels-in-place-of-private-data) such as `[IIN-1]` in place of what is private, and the client gets the real values in the answer. Only with `api` `openai`, and only for Chat Completions. What no label can stand for goes to the model at `private`, and without one it is refused |
+| `local` | true or false | `false` | The model at `upstream` stands on the office's own server. The receipts and the [manager's page](manager-page.md) then say «Локально» (local) and not «Облако» (cloud). Not together with `private` or `labels` |
 
 The address in `private` ends without `/v1` on an `anthropic` route (`http://127.0.0.1:4000`) and with `/v1` on an `openai` route (`http://127.0.0.1:4000/v1`).
 
@@ -248,12 +249,12 @@ The section `private` tunes the check for private data. Every key is optional, a
 | Key of `private` | Type | Default | What it does |
 |---|---|---|---|
 | `key` | path | none | A file with the key of the local model, in one line. The gateway sends it to the local model as `Authorization: Bearer …`, in place of the client's credentials |
-| `finds` | list | every kind except `email` and `attachment` | The kinds to look for. A list here replaces the default one |
+| `finds` | list | every kind except `email` and `attachment`; on a route with `labels`, `attachment` too | The kinds to look for. A list here replaces the default one, on every route |
 | `terms` | list | none | The company's own words: 3 characters or more each |
 | `markers` | list | none | More document markings besides the usual ones: 3 characters or more each |
 | `fingerprints` | path | none | The file that `esgate fingerprint` makes from the company's [lists and templates](private-requests.md#the-companys-lists-and-templates) |
 | `sticky_hours` | number | `24` | For how many hours a conversation that went to the local model keeps going there |
-| `mark` | true or false | `true` | `false` leaves the routes without a local model unchecked: private data then goes to the cloud unnoticed and lies in the receipts as it was typed |
+| `mark` | true or false | `true` | `false` leaves the routes without a local model unchecked: private data then goes to the cloud unnoticed and lies in the receipts as it was typed. A route with `labels` is checked in any case |
 
 The kinds are `secret`, `iin`, `card`, `iban`, `phone`, `doc`, `marker`, `term`, `listed`, `template`, `email` and `attachment`. [What counts as private](private-requests.md#what-counts-as-private) says what each one finds.
 
@@ -304,7 +305,7 @@ These settings are for a company chat such as [Open WebUI](chat.md). The first t
 |---|---|---|---|
 | `chat_language` | string | none | `en` or `ru`: the people of the chat get a short sentence in this language when the gateway refuses them. Without it they get the long English text that is written for the administrator |
 | `chat_contact` | string | none | Whom to ask, such as `IT, ext. 204`: one line of at most 200 characters. It needs `chat_language` |
-| `chat_note` | true or false | `false` | An answer that the local model gave in the chat in place of the cloud ends with a note that says why: something private, or a cloud that does not answer |
+| `chat_note` | true or false | `false` | An answer that the local model gave in the chat in place of the cloud ends with a note that says why: something private, or a cloud that does not answer. So does an answer of the cloud where [labels](private-requests.md#labels-in-place-of-private-data) stood for what is private |
 | `chat_agents` | list | none | The assistants of the chat that work with [databases](chat.md#the-databases-in-the-chat): `[{"model": "office-agent", "servers": ["pg-shop"]}]`. `model` is the id of the assistant in the chat, `servers` the ids of its connections. A question to such an assistant that comes without a tool of any of them is refused, because the model would make the answer up. If some of them are missing, a line under the answer says so. It needs `policy`, and the header `X-OpenWebUI-Model-Id` in the chat's connections |
 | `chat_steps` | number | 30 | How many requests with the results of tools, for each question of a person in the chat, do not count toward the `limit` of a [rule](rules.md). `0`: each of them counts. Set the same number in the chat (`CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS`) |
 
@@ -369,6 +370,8 @@ The gateway holds the body of each request in memory while it forwards it, up to
 | Reads it for the receipt | up to about 3 times the body, on top of it |
 | Checks it for private data, plain text | about 9 times the body |
 | Checks it for private data, text made of digits | up to 40 times the body |
+
+A route with `labels` checks a request with something private twice and builds a second body: up to twice the numbers of the check.
 
 On a small server lower `max_requests`, and count on these numbers when you choose `max_requests_per_person`. On a route without a local model the check runs beside the request: as many bodies at once as the machine has cores, and those over 4 MiB one at a time. The measurements are in [Benchmarks](benchmarks.md#memory).
 
@@ -443,6 +446,7 @@ Most answers come from the model API and pass as they are, errors too. When the 
 |---|---|---|---|
 | 400 | `invalid_request_error` | The body did not arrive in 2 minutes or broke off, or a request for the list of models carries a body | Look at the network between the client and the gateway |
 | 403 | `permission_error` | The sender is not let in, or no rule lets them use the route, or their requests of the day are used up | The message says which. See [People and tokens](people-and-tokens.md#if-something-goes-wrong) and [Rules](rules.md) |
+| 403 | `permission_error` | On a route with `labels` and without a local model: the request holds something that [no label can stand for](private-requests.md#what-no-label-can-stand-for) | The message names the kinds. Start a conversation without it |
 | 404 | `not_found_error` | The path is not on a route. The message names the routes, or what the route serves | Correct the base URL of the client |
 | 405 | `invalid_request_error` | A wrong method: `use POST` | Correct the client |
 | 413 | `request_too_large` | The body is over 40 MiB | Start a new conversation or attach less |

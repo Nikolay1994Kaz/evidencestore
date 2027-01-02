@@ -43,9 +43,11 @@ const (
 	// exposed и exposed_after: личное, ушедшее в облако, по квитанции запроса и
 	// ответа, и seen_model — модель вопроса мимо шлюза из квитанции ответа; ветка, где они появились, тоже звала себя пятой, поэтому и у
 	// таблиц версии 5 заполняются все столбцы. 7 (27.12, п. 148) — local = down
-	// у запроса, который ушёл к локальной модели потому, что облако не отвечало.
-	// Таблицы версий 1–6 переносятся при запуске (migrate).
-	pgSchemaVersion = 7
+	// у запроса, который ушёл к локальной модели потому, что облако не отвечало. 8
+	// (01.01, п. 163) — столбец labelled: личное, ушедшее в облако метками, и refused =
+	// private у запроса, которому с личным некуда идти.
+	// Таблицы версий 1–7 переносятся при запуске (migrate).
+	pgSchemaVersion = 8
 	// migrateBatch — по сколько строк переносятся таблицы прежних версий.
 	migrateBatch = 1000
 	// pgChunk — сколько байт файла квитанций пишется одной транзакцией.
@@ -264,7 +266,7 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	}
 	switch version {
 	case pgSchemaVersion:
-	case 1, 2, 3, 4, 5, 6:
+	case 1, 2, 3, 4, 5, 6, 7:
 		if err := p.migrate(c, version); err != nil {
 			return nil, nil, fmt.Errorf("moving the tables in schema %s to version %d: %w", p.cfg.Schema, pgSchemaVersion, err)
 		}
@@ -286,9 +288,10 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	return files, chains, nil
 }
 
-// migrate — таблицы версий 1–6 в версию 7. Столбцы, которых в них не было
+// migrate — таблицы версий 1–7 в версию 8. Столбцы, которых в них не было
 // (local — у версии 1, refused — у 1 и 2, client, agent_id, ticket, actions и
-// tokens_cache — у 1–4, exposed, exposed_after и seen_model — у 1–5), schemaSQL уже
+// tokens_cache — у 1–4, exposed, exposed_after и seen_model — у 1–5, labelled — у
+// 1–7), schemaSQL уже
 // добавил, пустыми; здесь они заполняются из квитанций
 // запросов, что лежат в базе, тем же разбором, что при чтении файла
 // (setRequest), — иначе каждая строка, ушедшая к локальной модели или не
@@ -307,7 +310,8 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 //
 // У версии 6 расходиться могут только строки с down (п. 148), которые прежний
 // esview прочёл из квитанций нового шлюза: до этого дня их не было, и смотреть
-// старые строки незачем.
+// старые строки незачем. У версии 7 — так же строки с метками и с отказом по личному
+// (п. 163).
 //
 // Столбцы версий 5 и 6 пусты у всех прежних: перечитываются строки, где в
 // квитанции запроса есть слова о субагенте, программе, задаче, действии или
@@ -317,17 +321,19 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 func (p *PG) migrate(c *pgwire.Conn, from int) error {
 	only := ""
 	switch {
+	case from == 7:
+		only = " AND asked_at >= '" + firstLabels + "'::timestamptz AND " + hasAny("request", `"labelled":`, `"refused":true`)
 	case from == 6:
-		only = " AND asked_at >= '" + firstDown + "'::timestamptz AND " + hasAny("request", `"down":`)
+		only = " AND asked_at >= '" + firstDown + "'::timestamptz AND " + hasAny("request", `"down":`, `"labelled":`, `"refused":true`)
 	case from >= 3:
-		fresh := []string{`"agent_id":`, `"client":`, `"ticket":`, `"actions":`, `"found":`, `"exposed":`, `"down":`}
+		fresh := []string{`"agent_id":`, `"client":`, `"ticket":`, `"actions":`, `"found":`, `"exposed":`, `"down":`, `"labelled":`}
 		if from == 3 {
 			fresh = append(fresh, `"task":true`)
 		}
 		only = " AND " + hasAny("request", fresh...)
 	}
-	if err := p.refill(c, "request", only, "local = v.local, refused = v.refused, client = v.client, agent_id = v.agent_id, ticket = v.ticket, actions = v.actions, exposed = v.exposed",
-		"local, refused, client, agent_id, ticket, actions, exposed", func(line string) string {
+	if err := p.refill(c, "request", only, "local = v.local, refused = v.refused, client = v.client, agent_id = v.agent_id, ticket = v.ticket, actions = v.actions, exposed = v.exposed, labelled = v.labelled",
+		"local, refused, client, agent_id, ticket, actions, exposed, labelled", func(line string) string {
 			r, err := gateway.ParseReceipt([]byte(line))
 			b, ok := requestOf(r)
 			if err != nil || !ok {
@@ -335,15 +341,15 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 			}
 			var e Entry
 			e.setRequest(r, b)
-			if e.Local == "" && e.refusedBy() == "" && e.Client == "" && e.AgentID == "" && e.ticketID() == "" && len(e.Actions) == 0 && e.exposedAsk == "" {
+			if e.Local == "" && e.refusedBy() == "" && e.Client == "" && e.AgentID == "" && e.ticketID() == "" && len(e.Actions) == 0 && e.exposedAsk == "" && e.Labelled == "" {
 				return ""
 			}
-			return strings.Join([]string{lit(e.Local), lit(e.refusedBy()), lit(e.Client), lit(e.AgentID), lit(e.ticketID()), textArray(e.Actions), lit(e.exposedAsk)}, ", ")
+			return strings.Join([]string{lit(e.Local), lit(e.refusedBy()), lit(e.Client), lit(e.AgentID), lit(e.ticketID()), textArray(e.Actions), lit(e.exposedAsk), lit(e.Labelled)}, ", ")
 		}); err != nil {
 		return err
 	}
 	only = " AND " + hasAny("response", `"cache_`, `"seen":`, `"exposed":`)
-	if from == 6 { // столбцы ответа у неё те же
+	if from >= 6 { // столбцы ответа у них те же
 		only = " AND false"
 	}
 	if err := p.refill(c, "response", only, "tokens_cache = v.tokens_cache, exposed_after = v.exposed_after, seen_model = v.seen_model",
@@ -377,6 +383,9 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 // firstDown — раньше этого дня шлюз down в квитанции не писал (п. 148; с запасом
 // на его часы).
 const firstDown = "2026-12-20T00:00:00Z"
+
+// firstLabels — раньше этого дня шлюз меток не ставил (п. 163).
+const firstLabels = "2026-12-30T00:00:00Z"
 
 // hasAny — условие: в квитанции из столбца line есть хоть одно из слов words.
 func hasAny(line string, words ...string) string {
@@ -504,6 +513,7 @@ CREATE TABLE IF NOT EXISTS %[1]s.requests (
 	exposed text NOT NULL DEFAULT '',
 	exposed_after text NOT NULL DEFAULT '',
 	seen_model text NOT NULL DEFAULT '',
+	labelled text NOT NULL DEFAULT '',
 	search tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.russian'::regconfig, left(question, %[3]d) || ' ' || left(answer, %[3]d))) STORED
 );
 CREATE INDEX IF NOT EXISTS requests_asked ON %[1]s.requests (asked_at DESC, req DESC);
@@ -521,6 +531,8 @@ ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS exposed text NOT NULL DEFAUL
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS exposed_after text NOT NULL DEFAULT '';
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS seen_model text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS requests_exposed ON %[1]s.requests (asked_at DESC, req DESC) WHERE exposed <> '' OR exposed_after <> '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS labelled text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS requests_labelled ON %[1]s.requests (asked_at DESC, req DESC) WHERE labelled <> '';
 CREATE INDEX IF NOT EXISTS requests_ticket ON %[1]s.requests (ticket, asked_at DESC, req DESC) WHERE ticket <> '';
 CREATE INDEX IF NOT EXISTS requests_session ON %[1]s.requests (session, asked_at DESC, req DESC) WHERE session <> '';
 CREATE INDEX IF NOT EXISTS requests_actions ON %[1]s.requests USING gin (actions) WHERE actions <> '{}';
@@ -886,17 +898,17 @@ COMMIT;`, p.s, lit(st.ID), lit(st.Head), lit(st.Path), done, ts(p.cfg.Now()))
 func (p *PG) requestsSQL(q *strings.Builder, rows []pgRow) {
 	fmt.Fprintf(q, `WITH up AS (
 INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, api, path, model, session, class, question, question_len, prompt_cut,
-	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local, refused, client, agent_id, ticket, actions, exposed)
+	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local, refused, client, agent_id, ticket, actions, exposed, labelled)
 VALUES `, p.s)
 	for i, r := range rows {
 		if i > 0 {
 			q.WriteString(",\n")
 		}
 		e := r.e
-		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
 			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), lit(e.API), lit(e.Path), lit(e.Model), lit(e.Session), lit(e.Class),
 			lit(e.Text), e.TextLen, e.PromptCut, e.ToolResults, e.Messages, e.Unparsed, lit(e.Encoding), lit(r.line), lit(r.hash), lit(r.problem),
-			lit(e.Local), lit(e.refusedBy()), lit(e.Client), lit(e.AgentID), lit(e.ticketID()), textArray(e.Actions), lit(e.exposedAsk))
+			lit(e.Local), lit(e.refusedBy()), lit(e.Client), lit(e.AgentID), lit(e.ticketID()), textArray(e.Actions), lit(e.exposedAsk), lit(e.Labelled))
 	}
 	fmt.Fprintf(q, `
 ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLUDED.asked_at, gateway = EXCLUDED.gateway,
@@ -905,7 +917,7 @@ ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLU
 	tool_results = EXCLUDED.tool_results, messages = EXCLUDED.messages, unparsed = EXCLUDED.unparsed, encoding = EXCLUDED.encoding,
 	request = EXCLUDED.request, request_hash = EXCLUDED.request_hash, request_problem = EXCLUDED.request_problem, local = EXCLUDED.local,
 	refused = EXCLUDED.refused, client = EXCLUDED.client, agent_id = EXCLUDED.agent_id, ticket = EXCLUDED.ticket, actions = EXCLUDED.actions,
-	exposed = EXCLUDED.exposed
+	exposed = EXCLUDED.exposed, labelled = EXCLUDED.labelled
 WHERE t.request_hash IS DISTINCT FROM EXCLUDED.request_hash
 RETURNING t.user_name, t.asked_at, t.model, (t.xmax = 0) AS inserted
 ), us AS (
@@ -1042,7 +1054,7 @@ const rowCols = `req, user_name, (extract(epoch from asked_at)*1000000)::bigint,
 	question, question_len, prompt_cut, tool_results, messages, unparsed, encoding,
 	answered, (extract(epoch from answered_at)*1000000)::bigint, status, error, answer, answer_len, array_to_json(tool_uses)::text,
 	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local, refused,
-	client, agent_id, ticket, array_to_json(actions)::text, tokens_cache, exposed, exposed_after, seen_model`
+	client, agent_id, ticket, array_to_json(actions)::text, tokens_cache, exposed, exposed_after, seen_model, labelled`
 
 // ListRequests — запросы по отбору, новые первыми. Text — слова вопроса или
 // ответа с русской морфологией (websearch_to_tsquery: «договор» найдёт и
@@ -1119,11 +1131,15 @@ func (p *PG) where(q Query, route bool) []string {
 			where = append(where, "(refused <> '' OR error = "+lit(refusedError)+")")
 		case routeExposed:
 			where = append(where, exposedSQL)
+		case routeLabelled:
+			where = append(where, labelledSQL)
 		}
 		switch {
 		case q.Why == "":
 		case q.Route == routeExposed:
 			where = append(where, "string_to_array(exposed || ',' || exposed_after, ',') @> ARRAY["+lit(q.Why)+"]")
+		case q.Route == routeLabelled:
+			where = append(where, "string_to_array(labelled, ',') @> ARRAY["+lit(q.Why)+"]")
 		default:
 			where = append(where, "string_to_array(local, ',') @> ARRAY["+lit(q.Why)+"]")
 		}
@@ -1132,7 +1148,13 @@ func (p *PG) where(q Query, route bool) []string {
 }
 
 // exposedSQL — запрос ушёл в облако с личным или мог уйти: то же, что Entry.leaked.
-const exposedSQL = `(exposed <> '' OR exposed_after <> '') AND local = '' AND request IS NOT NULL AND refused = '' AND error NOT IN ('refused', 'upstream-unreachable', 'not-forwarded')`
+const exposedSQL = `(exposed <> '' OR exposed_after <> '') AND ` + leftSQL
+
+// labelledSQL — запрос ушёл в облако с метками вместо личного.
+const labelledSQL = `labelled <> '' AND ` + leftSQL
+
+// leftSQL — запрос ушёл в облако или мог уйти: то же, что Entry.left.
+const leftSQL = `local = '' AND request IS NOT NULL AND refused = '' AND error NOT IN ('refused', 'upstream-unreachable', 'not-forwarded')`
 
 // ListRoutes — куда ушли запросы отбора q (без Route и Why) и почему.
 func (p *PG) ListRoutes(q Query) (Routes, error) {
@@ -1141,18 +1163,19 @@ func (p *PG) ListRoutes(q Query) (Routes, error) {
 		cond = " AND " + strings.Join(w, " AND ")
 	}
 	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> ''),
-	count(*) FILTER (WHERE refused <> '' OR error = 'refused'), count(*) FILTER (WHERE %[3]s)
+	count(*) FILTER (WHERE refused <> '' OR error = 'refused'), count(*) FILTER (WHERE %[3]s), count(*) FILTER (WHERE %[4]s)
 FROM %[1]s.requests WHERE true%[2]s;
 SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k WHERE local <> ''%[2]s GROUP BY k;
-SELECT k, count(DISTINCT req) FROM %[1]s.requests, unnest(string_to_array(exposed || ',' || exposed_after, ',')) AS k WHERE k <> '' AND %[3]s%[2]s GROUP BY k`, p.s, cond, exposedSQL))
+SELECT k, count(DISTINCT req) FROM %[1]s.requests, unnest(string_to_array(exposed || ',' || exposed_after, ',')) AS k WHERE k <> '' AND %[3]s%[2]s GROUP BY k;
+SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(labelled, ',')) AS k WHERE %[4]s%[2]s GROUP BY k`, p.s, cond, exposedSQL, labelledSQL))
 	if err != nil {
 		return Routes{}, dbError{err}
 	}
-	if len(res) != 3 || len(res[0].Rows) != 1 {
+	if len(res) != 4 || len(res[0].Rows) != 1 {
 		return Routes{}, dbError{errors.New("the count of routes came back without its row")}
 	}
 	all := res[0].Rows[0]
-	r := Routes{Cloud: int(num(all[0])), Local: int(num(all[1])), Refused: int(num(all[2])), Exposed: int(num(all[3]))}
+	r := Routes{Cloud: int(num(all[0])), Local: int(num(all[1])), Refused: int(num(all[2])), Exposed: int(num(all[3])), Labelled: int(num(all[4]))}
 	kinds := func(rows [][]*string) []Find {
 		m := map[string]int{}
 		for _, row := range rows {
@@ -1161,6 +1184,9 @@ SELECT k, count(DISTINCT req) FROM %[1]s.requests, unnest(string_to_array(expose
 		return sortedFinds(m)
 	}
 	r.Why, r.ExposedWhy = kinds(res[1].Rows), kinds(res[2].Rows)
+	if r.Labelled > 0 {
+		r.LabelledWhy = kinds(res[3].Rows)
+	}
 	return r, nil
 }
 
@@ -1275,9 +1301,13 @@ func columns(row []*string) Entry {
 		PromptCut: flag(row[11]), ToolResults: int(num(row[12])), Messages: int(num(row[13])), Unparsed: flag(row[14]),
 		Encoding: str(row[15]), Answered: flag(row[16]), AnswerTime: micros(row[17]), Status: int(num(row[18])), Error: str(row[19]),
 		Answer: str(row[20]), AnswerLen: int(num(row[21])), Stop: str(row[23]), TokensIn: num(row[24]), TokensOut: num(row[25]),
-		Millis: num(row[26]), Complete: flag(row[27]), Local: str(row[32]), exposedAsk: str(row[39]), exposedAll: str(row[40]), SeenModel: str(row[41])}
+		Millis: num(row[26]), Complete: flag(row[27]), Local: str(row[32]), exposedAsk: str(row[39]), exposedAll: str(row[40]), SeenModel: str(row[41]), Labelled: str(row[42])}
 	e.setExposed()
-	if r := str(row[33]); r != "" {
+	switch r := str(row[33]); r {
+	case "":
+	case refusedPrivate:
+		e.Withheld = true
+	default:
 		e.Policy = &Policy{Refused: r}
 	}
 	e.Client, e.AgentID, e.TokensCache = str(row[34]), str(row[35]), num(row[38])
@@ -1344,6 +1374,7 @@ func differs(cols, e Entry) string {
 		{"exposed", cols.exposedAsk == pgText(e.exposedAsk)},
 		{"exposed_after", cols.exposedAll == pgText(e.exposedAll)},
 		{"seen_model", cols.SeenModel == pgText(e.SeenModel)},
+		{"labelled", cols.Labelled == pgText(e.Labelled)},
 	} {
 		if !c.ok {
 			return c.name

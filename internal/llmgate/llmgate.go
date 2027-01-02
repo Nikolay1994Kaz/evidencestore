@@ -440,7 +440,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		p = *cfg.Private
 	}
 	for _, r := range cfg.Routes {
-		if r.Private == nil {
+		if r.Private == nil && !r.Labels {
 			continue
 		}
 		if g.privacy, err = newPrivacy(p); err != nil {
@@ -608,12 +608,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed := pol == nil || pol.Refused == ""
 	checked := false
-	// Личное — к локальной модели: решается до квитанции запроса, она
-	// называет, куда запрос ушёл и почему.
-	if allowed && g.privacy != nil && t.route.Private != nil {
-		checked = true
-		if ex.private, ex.echo = g.privacy.decide(body, enc, ex.session, ex.start); ex.private != nil {
-			checked = false
+	// Личное — к локальной модели или метками в облако (labels.go): решается до
+	// квитанции запроса, она называет, куда запрос ушёл и почему.
+	var hid *labelled
+	if allowed && g.privacy != nil && (t.route.Private != nil || t.route.Labels) {
+		hid, ex.private, ex.echo = g.hide(&t, body, enc, ex)
+		checked = ex.private == nil && hid == nil
+		if hid != nil && hid.body != nil { // текст квитанции — каким он ушёл, с метками
+			p := parseRequest(t.ep.kind, hid.body, g.cfg.MaxText)
+			parsed.Text, parsed.TextCut = p.Text, p.TextCut
+		}
+		if ex.private != nil {
 			text := parsed.Text
 			if parsed.TextCut {
 				// Текст обрезан: найденное на самой границе осталось бы в
@@ -621,14 +626,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// обрезка — после неё (redactMargin).
 				text = parseRequest(t.ep.kind, body, g.cfg.MaxText+redactMargin).Text
 			}
-			parsed.Text, parsed.TextCut = g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)
+			parsed.Text, parsed.TextCut = g.privacy.of(t.route).redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)
 		}
 	}
 	// Увести личное некуда — оно уйдёт в облако, и об этом скажет квитанция
 	// (exposed.go). Здесь — только новый текст отправителя. У запроса, который
 	// правила не пустили, личное тоже скрыто: он никуда не ушёл, но в журнале
 	// остаётся.
-	marks := allowed && t.route.Private == nil && g.readsBody(&t, enc)
+	marks := allowed && t.route.Private == nil && !t.route.Labels && g.readsBody(&t, enc)
 	var exposed []FindCount
 	if marks || !allowed && g.readsBody(&t, enc) {
 		text := parsed.Text
@@ -692,12 +697,21 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !task {
 		ex.lost = lost
+		if hid != nil {
+			ex.hidden = hid.fresh
+		}
 		ex.note = g.noteFor(ex, who)
 	}
 	upstream, send, modelSent := t.route.Upstream.Host, body, ""
-	if ex.local() {
+	withheld := ex.private != nil && ex.private.Refused
+	switch {
+	case withheld: // никуда
+	case ex.local(): // своя модель видит настоящее
 		upstream = t.route.Private.Host
 		send, modelSent = forLocal(t.route, body, enc)
+	case hid != nil:
+		send, ex.labels, ex.labelled = hid.body, hid.book, hid.kinds
+		sum = sha256.Sum256(send)
 	}
 	rb := requestBody{
 		Req: ex.req, TokenID: tokenID, Via: via, Email: who.email, Groups: who.groups, GroupIDs: who.groupIDs,
@@ -716,17 +730,25 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Bytes:    int64(len(body)), SHA256: hex.EncodeToString(sum[:]),
 		Unparsed: !parsed.OK,
 		Private:  ex.private,
+		Labelled: ex.labelled,
 		Down:     ex.down,
 		Task:     ex.task,
 	}
 	if pol == nil || pol.Refused == "" { // не пущенный правилами никуда не ушёл
 		rb.Exposed = exposed
 	}
+	if ex.labels != nil { // хэш присланного позволил бы подобрать скрытое (P-972)
+		rb.Bytes = int64(len(send))
+	}
 	if parsed.ToolResults > 0 {
 		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes, Actions: parsed.Actions}
 	}
 	if pol != nil && pol.Refused != "" {
 		g.refuseByRules(w, ex, rb, who, pol, &t, lost)
+		return
+	}
+	if withheld {
+		g.refuseWithheld(w, ex, rb, who, hid)
 		return
 	}
 	if !g.admit(w, ex, rb) {
@@ -869,15 +891,7 @@ func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestB
 	case refusedNoTools:
 		why = whyNoTools
 	}
-	g.stats.add(&g.stats.refused, why)
-	written, err := g.receipt(who.name, StepRequest, ex.start, rb)
-	if err != nil {
-		g.log.Error("the receipt of a request the rules refused was not written in full", "user", who.name, "req", ex.req, "err", err)
-	}
-	if written {
-		ex.failure = "refused"
-		ex.finish()
-	}
+	g.recordRefusal(ex, rb, why)
 	if pol.Refused == refusedNoTools {
 		open, shut := who.openTo(lost)
 		g.log.Warn("a question to the chat's assistant came without a tool of any of its systems, and is not asked: the model would answer from memory", "user", who.name, "via", who.via,
@@ -892,6 +906,20 @@ func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestB
 		msg = refusalText(who, ex.route, pol, g.dayOf(ex.start))
 	}
 	refuse(w, http.StatusForbidden, "permission_error", msg)
+}
+
+// recordRefusal — квитанции запроса, который никуда не ушёл: сам запрос и исход
+// refused.
+func (g *Gateway) recordRefusal(ex *exchange, rb requestBody, why string) {
+	g.stats.add(&g.stats.refused, why)
+	written, err := g.receipt(ex.user, StepRequest, ex.start, rb)
+	if err != nil {
+		g.log.Error("the receipt of a refused request was not written in full", "user", ex.user, "why", why, "req", ex.req, "err", err)
+	}
+	if written {
+		ex.failure = "refused"
+		ex.finish()
+	}
 }
 
 // sender — имя отправителя. Со списком сотрудников — по личному токену,
@@ -1142,12 +1170,15 @@ func (g *Gateway) observe(resp *http.Response) error {
 	if err := redirected(resp); err != nil {
 		return err
 	}
-	// Пометка в конце ответа (note.go): тело клиенту меняется, Content-Length
-	// — уже не тот. Квитанцию пишет watched — по телу модели, без пометки.
-	if body := noted(resp, ex); body != nil {
-		resp.Body = body
-		resp.Header.Del("Content-Length")
-		resp.ContentLength = -1
+	// Значения на место меток (labels_answer.go) и пометка в конце ответа
+	// (note.go): тело клиенту меняется, Content-Length — уже не тот. Квитанцию пишет
+	// watched — по телу модели, с метками и без пометки.
+	for _, change := range []func(*http.Response, *exchange) io.ReadCloser{unlabelled, noted} {
+		if body := change(resp, ex); body != nil {
+			resp.Body = body
+			resp.Header.Del("Content-Length")
+			resp.ContentLength = -1
+		}
 	}
 	return nil
 }
@@ -1415,6 +1446,12 @@ type exchange struct {
 	// запроса, который проверяется в стороне, — найденные в новом тексте;
 	// ответ скрывается по найденным во всём теле (scan.echo).
 	echo *echo
+	// labels — личное запроса ушло в облако метками (labels.go): по ним ответ
+	// клиенту получает значения; nil — меток нет. labelled — что ими закрыто, hidden —
+	// виды среди нового: о них — в конце ответа (ChatNote).
+	labels   *labelBook
+	labelled []FindCount
+	hidden   []string
 	// scan — проверка тела в стороне (exposed.go); nil — её нет. asked — что
 	// нашлось в новом тексте; department, owner — для тревоги.
 	scan              *bodyScan
@@ -1509,6 +1546,9 @@ func (ex *exchange) record(now time.Time) {
 		rb.Complete = w.complete
 		rb.Unparsed = w.unparsed
 		rb.Note = ex.noted.Load()
+		if ex.labels != nil {
+			rb.Restored = ex.labels.back.Load()
+		}
 		if rb.Error == "" {
 			rb.Error = w.errType
 		}
@@ -1522,8 +1562,13 @@ func (ex *exchange) record(now time.Time) {
 	}
 	found := maxCounts(ex.asked, rb.Exposed)
 	g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
-		"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "exposed", reasons(found), "task", ex.task, "down", ex.down.Reason(),
+		"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "labelled", reasons(ex.labelled), "exposed", reasons(found), "task", ex.task, "down", ex.down.Reason(),
 		"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
+	if len(ex.labelled) > 0 && ex.left {
+		for _, f := range ex.labelled {
+			g.stats.add(&g.stats.labelled, f.Kind)
+		}
+	}
 	// Запрос, который не начали отправлять, личного никому не отдал (P-1068).
 	if len(found) > 0 && ex.left {
 		g.stats.expose(found)
@@ -1629,6 +1674,10 @@ type requestBody struct {
 	// Private — запрос ушёл к локальной модели: что нашлось (вид и число, не
 	// значение) или что его сеанс уже уходил туда.
 	Private *PrivateNote `json:"private,omitempty"`
+	// Labelled — личное ушло в облако метками (labels.go): вид и сколько мест. Prompt —
+	// с метками, Bytes и SHA256 — ушедшего тела: хэш присланного позволил бы
+	// подобрать скрытое.
+	Labelled []FindCount `json:"labelled,omitempty"`
 	// Down — запрос ушёл к локальной модели, потому что облако маршрута
 	// недоступно (down.go): почему и какую попытку он сменил.
 	Down *DownNote `json:"down,omitempty"`
@@ -1701,6 +1750,9 @@ type responseBody struct {
 	// отвечало (down.go) или соединение оборвалось под запросом (wire.go).
 	// Остальное — об исходе последней попытки.
 	Tries int `json:"tries,omitempty"`
+	// Restored — сколько меток ответа уступили место значениям (labels_answer.go) в
+	// том, что получил клиент. Answer, Bytes и SHA256 — ответа модели, с метками.
+	Restored int64 `json:"restored,omitempty"`
 	// Note — шлюз дописал в конец ответа клиенту пометку «ответила наша
 	// модель» (ChatNote, п. 109). Answer, Bytes и SHA256 — ответа модели, без
 	// неё.

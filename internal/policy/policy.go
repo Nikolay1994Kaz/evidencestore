@@ -76,10 +76,12 @@ const (
 	DB Kind = "db"
 )
 
-// PrivateLocal — значение private: найденное личное идёт к локальной модели
-// (п. 60). Других значений в первой версии нет: отказа по содержанию шлюз не
-// делает.
-const PrivateLocal = "local"
+// Значения private: что станет с найденным личным. Правило только требует этого от
+// маршрута, делает — он.
+const (
+	PrivateLocal  = "local"  // идёт к локальной модели (п. 60)
+	PrivateLabels = "labels" // уходит в облако метками (п. 163)
+)
 
 // Значения access у правила базы.
 const (
@@ -473,8 +475,8 @@ func (r *Rules) addRule(n int, raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if x.Private != "" && x.Private != PrivateLocal {
-		return fmt.Errorf("private %q: only %q (what is found goes to the local model)", x.Private, PrivateLocal)
+	if x.Private != "" && x.Private != PrivateLocal && x.Private != PrivateLabels {
+		return fmt.Errorf("private %q: %q (what is found goes to the local model) or %q (labels stand for it in the cloud)", x.Private, PrivateLocal, PrivateLabels)
 	}
 	r.own = append(r.own, Numbered{N: n, Rule: Rule{Service: x.Service, Who: x.Who, Route: x.Route, Limit: x.Limit, Private: x.Private}, PerDay: perDay})
 	return nil

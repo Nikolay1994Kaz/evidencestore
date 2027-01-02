@@ -57,6 +57,10 @@ type Route struct {
 	// LiteLLM): клиент назвал модель облака. "" — тело уходит как есть
 	// (DECISIONS, п. 116).
 	PrivateModel string
+	// Labels — личное уходит в облако метками, «[ИИН-1]», а в ответ встают
+	// настоящие значения (labels.go; DECISIONS, п. 163). Только OpenAI Chat
+	// Completions. Чего меткой не закрыть, идёт к Private, а нет её — никуда.
+	Labels bool
 	// WhenDown — что делать, когда API маршрута недоступно (down.go):
 	// WhenDownLocal — запрос идёт к Private, как запрос с личным. "" — ничего:
 	// клиент получает отказ. Без Private — ошибка настроек (DECISIONS, п. 148).
@@ -163,6 +167,14 @@ func CheckRoutes(routes []Route) ([]Route, error) {
 			}
 			if r.Private, err = checkUpstream(r.Path, "private upstream", r.Private); err != nil {
 				return nil, err
+			}
+		}
+		if r.Labels {
+			if r.Local {
+				return nil, fmt.Errorf("llmgate: route %s: a local route needs no labels: its requests stay on the office's server anyway", r.Path)
+			}
+			if r.API != APIOpenAI {
+				return nil, fmt.Errorf("llmgate: route %s: labels are for Chat Completions, api %q: in the code an agent reads and writes they would break it", r.Path, APIOpenAI)
 			}
 		}
 		if r.PrivateModel != "" {

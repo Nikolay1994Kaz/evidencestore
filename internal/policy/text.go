@@ -88,8 +88,11 @@ func RuleText(x Numbered, kind Kind) string {
 	if x.PerDay > 0 {
 		line += ", " + num(x.PerDay, "request") + " a day each"
 	}
-	if x.Private == PrivateLocal {
+	switch x.Private {
+	case PrivateLocal:
 		line += ", private -> the local model"
+	case PrivateLabels:
+		line += ", private -> labels in the cloud"
 	}
 	return line
 }

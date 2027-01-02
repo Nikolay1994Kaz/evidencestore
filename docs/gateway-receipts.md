@@ -114,15 +114,16 @@ A field that has nothing to say is left out.
 
 | Field | What it holds |
 |---|---|
-| `private` | The request went to the local model: `found` has the kinds and the counts, `sticky` says that only its conversation was private |
-| `checked` | `true`: the route has a local model, and the check found nothing in the request |
+| `private` | The request went to the local model: `found` has the kinds and the counts, `sticky` says that only its conversation was private. With `"refused": true` it went nowhere: the route has [labels](private-requests.md#what-no-label-can-stand-for) and no local model, and no label can stand for what was found |
+| `labelled` | The request went to the cloud with [labels](private-requests.md#labels-in-place-of-private-data) in place of what is private: the kinds, and in how many places. `prompt` has the same labels |
+| `checked` | `true`: the route has a local model or labels, and the check found nothing in the request |
 | `exposed` | The route has no local model: the kinds and the counts of private data in the new text that went to the cloud |
 
 **The body as a whole**
 
 | Field | What it holds |
 |---|---|
-| `bytes`, `sha256` | The size and the SHA-256 of the whole body, as the client sent it |
+| `bytes`, `sha256` | The size and the SHA-256 of the whole body, as the client sent it. With `labelled`: of the body with the labels, the one that left. The hash of the other one would let somebody guess a hidden number and check the guess |
 | `encoding` | The body came compressed, in this encoding. The gateway did not read it |
 | `unparsed` | `true`: the gateway could not read the body, or did not, because it holds more than 100,000 items. No real conversation does |
 
@@ -169,6 +170,7 @@ To count what people asked, leave out the requests that another one names in `do
 | `complete` | `true`: the answer reached its end |
 | `exposed` or `checked` | On a route without a local model: the kinds and counts of private data in the whole body of the request, or that the whole body was read and nothing was found |
 | `note` | `true`: the gateway added its [note](chat.md#what-the-chats-people-are-told) to the answer in the chat. `answer`, `bytes` and `sha256` are of the model's answer, without the note |
+| `restored` | How many [labels](private-requests.md#what-comes-back) of the answer gave way to the real values on the way to the client. `answer` and the arguments of the tools have the labels, as the model wrote them |
 | `bytes`, `sha256` | The size and the SHA-256 of the whole answer |
 | `unparsed` | `true`: the gateway could not read the answer, or a part of it: [see below](#answers-that-the-gateway-cannot-read) |
 | `seen` | In [observation](observation.md#reference-the-receipts-of-observation): what the client's log says about the answer |
@@ -219,6 +221,7 @@ What the [private check](private-requests.md#what-counts-as-private) finds in a 
 | To the local model, because the request or its conversation was private | Hidden |
 | To the cloud, on a route without a local model | Hidden. Not with `"mark": false`, and not in the answer to a compressed request |
 | To the cloud, on a route with a local model: the check found nothing in the request | The answer stays as the cloud model wrote it |
+| To the cloud, with [labels](private-requests.md#labels-in-place-of-private-data) in place of what is private | As the cloud saw them: `[IIN-1]`, `[PHONE-2]`. What the answer repeats beyond that is hidden |
 | To the office's own model, on a `local` route | **Both stay as they are**, private data too |
 | Nowhere: the [rules](rules.md) of a route to the cloud refused it | The question is hidden, but not with `"mark": false` |
 
