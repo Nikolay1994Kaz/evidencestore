@@ -1304,6 +1304,358 @@
   },
   {
    "type": "timeseries",
+   "title": "Через сколько начинается ответ",
+   "description": "До первого слова, размышления или вызова инструмента. Сплошная линия: половина ответов началась раньше. Пунктир: девять из десяти. Только ответы, которые приходят по частям.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "histogram_quantile(0.5, sum by (to, le) (increase(esgate_first_token_seconds_bucket{route=~\"$route\"}[$__interval] offset -$__interval)))",
+     "legendFormat": "{{to}} 0.5",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "histogram_quantile(0.9, sum by (to, le) (increase(esgate_first_token_seconds_bucket{route=~\"$route\"}[$__interval] offset -$__interval)))",
+     "legendFormat": "{{to}} 0.9",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "gradientMode": "none",
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 1,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      },
+      "insertNulls": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud 0.5"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "облако, половина"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud 0.9"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "облако, 9 из 10"
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          8,
+          6
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local 0.5"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "своя модель, половина"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local 0.9"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "своя модель, 9 из 10"
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          8,
+          6
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "lastNotNull",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 11,
+   "gridPos": {
+    "h": 9,
+    "w": 12,
+    "x": 0,
+    "y": 25
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Очередь к своей модели",
+   "description": "Сколько запросов она отвечает разом, сколько ждут своей очереди и сколько ей можно (max_local_requests). Пусто, если предел не задан. По всем маршрутам, какой бы ни был выбран наверху.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(max_over_time(esgate_local_in_flight[$__interval] offset -$__interval))",
+     "legendFormat": "busy",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(max_over_time(esgate_local_waiting[$__interval] offset -$__interval))",
+     "legendFormat": "waiting",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(esgate_local_limit)",
+     "legendFormat": "limit",
+     "editorMode": "code",
+     "range": true,
+     "instant": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "gradientMode": "none",
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 4,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      },
+      "insertNulls": false
+     },
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "busy"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "отвечает"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "waiting"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#e76624"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "ждут"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "limit"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "можно разом"
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          8,
+          6
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "lastNotNull",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 12,
+   "gridPos": {
+    "h": 9,
+    "w": 12,
+    "x": 12,
+    "y": 25
+   }
+  },
+  {
+   "type": "timeseries",
    "title": "Токенов прочитано",
    "description": "Вопросы со всей перепиской, файлами и тем, что взято из кэша модели.",
    "datasource": {
@@ -1408,12 +1760,12 @@
      "hideZeros": true
     }
    },
-   "id": 11,
+   "id": 13,
    "gridPos": {
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 25
+    "y": 34
    }
   },
   {
@@ -1522,12 +1874,12 @@
      "hideZeros": true
     }
    },
-   "id": 12,
+   "id": 14,
    "gridPos": {
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 25
+    "y": 34
    }
   },
   {
@@ -1760,12 +2112,12 @@
      "calcs": []
     }
    },
-   "id": 13,
+   "id": 15,
    "gridPos": {
     "h": 7,
     "w": 12,
     "x": 0,
-    "y": 33
+    "y": 42
    }
   },
   {
@@ -1998,12 +2350,12 @@
      "calcs": []
     }
    },
-   "id": 14,
+   "id": 16,
    "gridPos": {
     "h": 7,
     "w": 12,
     "x": 12,
-    "y": 33
+    "y": 42
    }
   },
   {
@@ -2185,6 +2537,18 @@
      {
       "matcher": {
        "id": "byName",
+       "options": "local-busy"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "своя модель была занята"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
        "options": "none"
       },
       "properties": [
@@ -2224,12 +2588,12 @@
      "calcs": []
     }
    },
-   "id": 15,
+   "id": 17,
    "gridPos": {
     "h": 7,
     "w": 12,
     "x": 0,
-    "y": 40
+    "y": 49
    }
   },
   {
@@ -2498,12 +2862,12 @@
      "calcs": []
     }
    },
-   "id": 16,
+   "id": 18,
    "gridPos": {
     "h": 7,
     "w": 12,
     "x": 12,
-    "y": 40
+    "y": 49
    }
   }
  ]

@@ -259,6 +259,7 @@ Both hold for that window and that folder only. `install.cmd` needs neither.
 | `-Manager` | The first manager. The token is printed once |
 | `-LocalModel`, `-PrivateModel`, `-LocalModelKey`, `-Terms` | The private check ([Private requests](private-requests.md)). Plain `http` only to this machine. Given on a later run, they change that part and leave the rest |
 | `-LocalWhenDown on` | That model also answers the agents [while the cloud does not](llm-gateway.md#when-the-cloud-does-not-answer). The next runs keep it, and `off` turns it off |
+| `-LocalRequests N` | How many requests that model answers at once; the rest wait [for their turn](gateway-settings.md#the-queue-to-your-own-model). The next runs keep it, and `0` takes the limit off |
 | `-Collector` | The bundle of a store in Docker for the gateway's receipts: the `.tgz`, or the folder unpacked from it. The gateway then deletes a rotated file of its receipts once the store has it; without a collector of this kind rotated files stay |
 | `-GatewayPort`, `-ViewPort`, `-Allow` | 8443, 8096, and who may reach them through the firewall (`LocalSubnet`) |
 | `-Force` | The settings anew. The servers on the page stay |

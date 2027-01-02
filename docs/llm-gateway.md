@@ -353,7 +353,7 @@ A model that is down is still asked, to see whether it is back: with one questio
 ### Before you rely on it
 
 - **Ask the office's own model yourself**, from the chat and from Claude Code or Codex: a small model may not finish the work of an agent ([Choose the model](private-requests.md#choose-the-model)).
-- **It gets the questions of everybody at once.** A model that answers one request at a time makes the others wait.
+- **It gets the questions of everybody at once.** A model that answers one request at a time makes the others wait. With `max_local_requests` the gateway keeps [the queue](gateway-settings.md#the-queue-to-your-own-model): private requests go first, and nobody waits longer than a minute without being told that the model is busy.
 - **Name the cloud's models in the chat** (`--cloud-model`). Open WebUI asks for the list of the models when somebody opens the page, and a model that is not in the list cannot be asked. The gateway remembers the last list and gives it while the cloud is down, but not after a restart.
 - **Try it.** Give the gateway one more route with an address that nobody answers, restart it, and ask that route a question. The answer comes from the office's own model. With a [rules file](rules.md) the route needs a rule too.
 

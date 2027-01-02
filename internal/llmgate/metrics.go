@@ -35,6 +35,8 @@ const (
 	whyLimit   = "limit"    // предел правила в сутки исчерпан
 	whyNoTools = "no-tools" // помощник чата остался без инструментов своих баз
 	whyPrivate = "private"  // личное, которое метками не закрыть, а своей модели нет (labels.go)
+	// whyLocalBusy — своя модель занята, и очередь к ней полна или не дошла (turn.go).
+	whyLocalBusy = "local-busy"
 )
 
 // stats — счёт шлюза.
@@ -50,10 +52,14 @@ type stats struct {
 	leaked    int64               // запросов, ушедших в облако с личным: с двумя видами — один
 	labelled  map[string]int64    // вид находки → запросов, в которых он ушёл в облако меткой (labels.go)
 	// Ответы моделей (answered): маршрут, куда ходил запрос и статус → ответов;
-	// они же и вид → токенов; маршрут и куда → сколько ждали ответа целиком.
-	answers map[[3]string]int64
-	tokens  map[[3]string]int64
-	took    map[[2]string]*metrics.Buckets
+	// они же и вид → токенов; маршрут и куда → сколько ждали ответа целиком (took) и
+	// его начала (first).
+	answers     map[[3]string]int64
+	tokens      map[[3]string]int64
+	took, first map[[2]string]*metrics.Buckets
+	// turns — сколько ждали места у своей модели, по ступеням (turnRank); предела нет —
+	// пусты.
+	turns [3]*metrics.Buckets
 	// inFlight — запросы к модели, которые идут сейчас (между take и
 	// release); rotated — повёрнутых файлов осталось после прохода чистки.
 	inFlight atomic.Int64
@@ -93,15 +99,17 @@ func (s *stats) forward(route, to string) {
 
 // answered — модель ответила на запрос маршрута route, ушедший к to (cloud,
 // local): статус, расход токенов (u; nil — модель его не назвала) и сколько
-// шёл ответ, от запроса до последнего куска; меньше нуля — сколько, неизвестно.
-// Время — только у ответов без ошибки: отказ за миллисекунды не делает модель
-// быстрой. Токены входа и кэша не пересекаются, и их сумма — всё прочитанное: у
-// OpenAI (api) взятое из кэша уже входит в input_tokens, у Anthropic — нет.
-func (s *stats) answered(route, to string, api API, status int, u *usageOut, took time.Duration) {
+// шёл ответ, от запроса до первого (first) и до последнего куска (took); меньше
+// нуля — сколько, неизвестно. Время — только у ответов без ошибки: отказ за
+// миллисекунды не делает модель быстрой. Токены входа и кэша не пересекаются, и их
+// сумма — всё прочитанное: у OpenAI (api) взятое из кэша уже входит в input_tokens, у
+// Anthropic — нет.
+func (s *stats) answered(route, to string, api API, status int, u *usageOut, first, took time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.answers == nil {
-		s.answers, s.tokens, s.took = map[[3]string]int64{}, map[[3]string]int64{}, map[[2]string]*metrics.Buckets{}
+		s.answers, s.tokens = map[[3]string]int64{}, map[[3]string]int64{}
+		s.took, s.first = map[[2]string]*metrics.Buckets{}, map[[2]string]*metrics.Buckets{}
 	}
 	s.answers[[3]string{route, to, strconv.Itoa(status)}]++
 	if u != nil {
@@ -118,20 +126,28 @@ func (s *stats) answered(route, to string, api API, status int, u *usageOut, too
 			}
 		}
 	}
-	if status != http.StatusOK || took < 0 {
+	if status == http.StatusOK {
+		k := [2]string{route, to}
+		timed(s.took, k, took)
+		timed(s.first, k, first)
+	}
+}
+
+// timed — ещё одно время d в ряд k; меньше нуля — неизвестно.
+func timed(m map[[2]string]*metrics.Buckets, k [2]string, d time.Duration) {
+	if d < 0 {
 		return
 	}
-	k := [2]string{route, to}
-	if s.took[k] == nil {
-		s.took[k] = metrics.NewBuckets(metrics.Seconds)
+	if m[k] == nil {
+		m[k] = metrics.NewBuckets(metrics.Seconds)
 	}
-	s.took[k].Observe(took.Seconds())
+	m[k].Observe(d.Seconds())
 }
 
 // refusals — все причины отказа, tokenKinds — все виды токенов, usualStatuses —
 // чем обычно отвечают API моделей: эти ряды есть и нулём (metrics.WithZeros).
 var (
-	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit, whyNoTools, whyPrivate}
+	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit, whyNoTools, whyPrivate, whyLocalBusy}
 	tokenKinds    = []string{"in", "cache", "out"}
 	usualStatuses = []string{"200", "400", "401", "403", "404", "413", "429", "500", "502", "503", "504", "529"}
 )
@@ -200,10 +216,13 @@ func (g *Gateway) Metrics() []metrics.Family {
 		return out
 	}
 	answers, tokens := three("status", s.answers, each(usualStatuses)), three("kind", s.tokens, each(tokenKinds))
-	var took []metrics.Sample
-	for _, k := range slices.SortedFunc(maps.Keys(s.took), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
-		took = append(took, s.took[k].Samples([][2]string{{"route", k[0]}, {"to", k[1]}})...)
+	times := func(m map[[2]string]*metrics.Buckets) (out []metrics.Sample) {
+		for _, k := range slices.SortedFunc(maps.Keys(m), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
+			out = append(out, m[k].Samples([][2]string{{"route", k[0]}, {"to", k[1]}})...)
+		}
+		return out
 	}
+	took, first := times(s.took), times(s.first)
 	s.mu.Unlock()
 	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten, vouched, exposed, hidden, answers, tokens} {
 		sort.Slice(x, func(i, j int) bool { return labelKey(x[i]) < labelKey(x[j]) })
@@ -214,7 +233,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 	fams := append([]metrics.Family{
 		metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1),
 		{Name: "esgate_requests_total", Help: "requests to the models forwarded after their request receipt, by route and where they went (cloud or local)", Type: metrics.Counter, Samples: fwd},
-		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written), rule (no rule of the rules file lets the person use the route), limit (the person has used the requests a day their rule allows), no-tools (the chat's assistant has lost all its systems), private (what no label can stand for, on a route without a local model); a refusal by rule, limit, no-tools or private has its receipts", Type: metrics.Counter, Samples: refused},
+		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written), rule (no rule of the rules file lets the person use the route), limit (the person has used the requests a day their rule allows), no-tools (the chat's assistant has lost all its systems), private (what no label can stand for, on a route without a local model), local-busy (the office's own model is busy, over max_local_requests, and the request found no place in the queue or did not wait for its turn); a refusal by rule, limit, no-tools or private has its receipts", Type: metrics.Counter, Samples: refused},
 		{Name: "esgate_requests_vouched_total", Help: "requests forwarded for people a service named (Open WebUI), by via: the service; they are in esgate_requests_total too", Type: metrics.Counter, Samples: vouched},
 		{Name: "esgate_private_to_cloud_total", Help: "requests that went to a cloud model with something private in them, by kind (iin, card, phone...): through a route without a local model, past the gateway (telemetry) or from the browser; one whose connection broke off before an answer may have got there and counts too; a request with two kinds is counted in both", Type: metrics.Counter, Samples: exposed},
 		metrics.One("esgate_private_to_cloud_requests_total", "requests that went to a cloud model with something private in them, or may have gone (the connection broke off before an answer), each counted once", metrics.Counter, float64(leaked)),
@@ -222,6 +241,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 		{Name: "esgate_upstream_failures_total", Help: "requests the model API did not answer, by route: there was no connection, or it broke off before an answer", Type: metrics.Counter, Samples: upstream},
 		{Name: "esgate_answers_total", Help: "answers of the models, by route, where the request went (cloud or local) and the HTTP status; a model that gave no answer is in esgate_upstream_failures_total", Type: metrics.Counter, Samples: answers},
 		{Name: "esgate_answer_seconds", Help: "how long an answer without an error took, from the moment the request reached the gateway to the last piece of the answer, by route and where the request went; none for telemetry: it tells of a whole turn of an agent", Type: metrics.Histogram, Samples: took},
+		{Name: "esgate_first_token_seconds", Help: "how long it took until the first piece of such an answer came (a word, a thought or a call of a tool), from the moment the request reached the gateway, by route and where the request went; only answers that come as a stream", Type: metrics.Histogram, Samples: first},
 		{Name: "esgate_tokens_total", Help: "tokens the models counted, by route, where the request went and kind: in (read anew), cache (read from the model's cache or written to it), out (written); in and cache together are all the model read", Type: metrics.Counter, Samples: tokens},
 		{Name: "esgate_receipts_unwritten_total", Help: "receipts that could not be written, by step: a request so refused, a response kept in memory or lost", Type: metrics.Counter, Samples: unwritten},
 		{Name: "esgate_settings_changes_total", Help: "changes of the users file and of the rules file that the gateway has recorded in its receipts, by what: people or rules; the first look at a file counts too", Type: metrics.Counter, Samples: changed},
@@ -230,7 +250,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 		metrics.One("esgate_requests_limit", "max_requests: how many requests the gateway handles at once; 0 — no limit", metrics.Gauge, float64(cap(g.slots))),
 		metrics.One("esgate_requests_limit_per_person", "max_requests_per_person: how many of them one person may hold; 0 — no limit", metrics.Gauge, float64(g.cfg.MaxPerPerson)),
 		metrics.One("esgate_rotated_files", "rotated receipts files left after the last cleanup pass: waiting for the collectors, or kept without them", metrics.Gauge, float64(s.rotated.Load())),
-	}, g.downMetrics()...)
+	}, append(g.downMetrics(), g.turnMetrics()...)...)
 	if free, size, err := diskfree.Of(filepath.Dir(g.cfg.ReceiptsPath)); err == nil {
 		fams = append(fams,
 			metrics.One("esgate_disk_free_bytes", "free space on the disk of the receipts file: on a full disk the gateway refuses every request", metrics.Gauge, float64(free)),

@@ -197,7 +197,7 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	e.Req, e.User, e.Gateway, e.Time = b.Req, r.Action, r.Gateway, r.Time
 	e.API, e.Path, e.Model, e.Session, e.Class, e.Via = b.API, b.Path, b.Model, b.Session, b.Class, b.Via
 	e.Text, e.TextLen, e.PromptCut = text, len(text), b.PromptCut
-	e.Messages, e.Unparsed, e.Encoding = b.Messages, b.Unparsed, b.Encoding
+	e.Messages, e.Unparsed, e.Encoding, e.Waited = b.Messages, b.Unparsed, b.Encoding, b.Waited
 	e.ToolResults = 0
 	if b.ToolResults != nil {
 		e.ToolResults = b.ToolResults.N
@@ -293,7 +293,7 @@ const seenByBrowser = "browser"
 func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.Answered, e.AnswerTime, e.Status, e.Error = true, r.Time, b.Status, b.Error
 	e.Answer, e.AnswerLen = b.Answer, len(b.Answer)
-	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete
+	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.First, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.First, b.Complete
 	e.AnswerUnparsed, e.AnswerBytes, e.AnswerNote, e.Restored = b.Unparsed, b.Bytes, b.Note, b.Restored
 	e.TokensIn, e.TokensOut, e.TokensCache, e.CostMicros = 0, 0, 0, 0
 	if b.Usage != nil {

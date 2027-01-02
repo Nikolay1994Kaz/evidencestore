@@ -347,7 +347,7 @@
   {
    "name": "D24 разговор у своей модели не остаётся",
    "file": "internal/llmgate/down.go",
-   "old": "\t\tex.g.clouds.talks.mark(ex.talk(), time.Now())\n",
+   "old": "\t\tex.g.clouds.talks.mark(ex.talk(), ex.g.cfg.Now())\n",
    "new": ""
   },
   {

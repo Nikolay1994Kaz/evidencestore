@@ -105,6 +105,15 @@ Stand: local model. These are times of the model and the graphics card, not of t
 
 The model read about 65 tokens a second. An agent sends its tools and instructions with every request, so a small question is a large request: Claude Code sent 33,616 tokens for one question. Give the model a context that holds them ([Private requests](private-requests.md)).
 
+**Who waits when the model is busy** (2 January 2027). The server of llama.cpp answered one request at a time with a small model of random weights, about 90 tokens a second. An agent sent it six requests at once. A second later somebody asked a private question:
+
+| Who keeps the queue | The answer to the private question began after |
+|---|---|
+| The model server, in the order the requests came | 7.5 s |
+| The gateway, with [`max_local_requests`](gateway-settings.md#the-queue-to-your-own-model) set to 1 | 0.4 s |
+
+Each of the agent's requests took a little over a second here. With a model that needs a minute for each, the difference is minutes.
+
 ## A PostgreSQL cluster under load
 
 Stand: cluster. Three nodes (PostgreSQL 17.12, Patroni, one synchronous replica, HAProxy, PgBouncer 1.26 in transaction pooling). An application (`pgbench`) writes orders, payments and customers past the gateway. Agents read and change the same tables through `esmcp`. The collector reads the database log, and the store keeps every change.

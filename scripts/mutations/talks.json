@@ -1,0 +1,201 @@
+{
+ "packages": [
+  "./internal/llmgate/"
+ ],
+ "run": "^Test(APrivateConversationOutlives|AnAgentsConversationOutlives|TheFileOfConversations|Sticky)",
+ "note": "Какие разговоры остаются у своей модели и после перезапуска (DECISIONS, п. 170; internal/llmgate/memory.go): отметка на диске, чтение при старте, оборванные и испорченные строки, чистка, вытеснение (P-1207). Не покрыто: что строка сброшена на диск (fsync) раньше, чем запрос ушёл, — видно по коду; настоящий шлюз под kill -9 проверен отдельно.",
+ "mutations": [
+  {
+   "name": "K1 отметка на диск не идёт",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\ts.keep(id, now)\n",
+   "new": "\t\t_ = now\n"
+  },
+  {
+   "name": "K2 файл не читается при старте",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tbad, err := m.load(now)\n",
+   "new": "\tbad, err := 0, error(nil)\n"
+  },
+  {
+   "name": "K3 за оборванной строкой новая — на ней же",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\tif last[0] != '\\n' {",
+   "new": "\t\tif last[0] == 0 {"
+  },
+  {
+   "name": "K4 забытое помнится снова",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\tif now.Sub(k.At) < s.ttl {\n",
+   "new": "\t\tif true {\n"
+  },
+  {
+   "name": "K5 срок — с перезапуска",
+   "file": "internal/llmgate/memory.go",
+   "old": "s.put(k.Talk, k.At, now)",
+   "new": "s.put(k.Talk, now, now)"
+  },
+  {
+   "name": "K6 отметка из будущего — навсегда",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\tif k.At.After(now) {\n\t\t\tk.At = now\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "K7 роды перепутаны",
+   "file": "internal/llmgate/memory.go",
+   "old": "m.add(talkMark{at.UTC(), why, id})",
+   "new": "m.add(talkMark{at.UTC(), markPrivate + why[:0], id})"
+  },
+  {
+   "name": "K8 прежняя отметка поверх новой",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tif known && at.Before(old) {\n\t\treturn\n\t}\n",
+   "new": "\t_ = old\n"
+  },
+  {
+   "name": "K9 известный вытесняет чужого (P-1207)",
+   "file": "internal/llmgate/memory.go",
+   "old": "if !known && len(s.seen) >= maxSticky {",
+   "new": "if len(s.seen) >= maxSticky {"
+  },
+  {
+   "name": "K10 вытесняется самый свежий",
+   "file": "internal/llmgate/memory.go",
+   "old": "last.IsZero() || t.Before(last)",
+   "new": "last.IsZero() || t.After(last)"
+  },
+  {
+   "name": "K11 забытые места держат",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\ts.forget(now)\n\t\tif len(s.seen) >= maxSticky {",
+   "new": "\t\tif len(s.seen) >= maxSticky {"
+  },
+  {
+   "name": "K12 файл не чистится",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tif m.lines < memoryDead && !m.broken {",
+   "new": "\tif m.lines >= 0 {"
+  },
+  {
+   "name": "K13 переписывается каждую минуту",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tif m.lines < 2*n+memoryDead && !m.broken {\n\t\treturn\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "K14 чистка теряет отметки",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\t\tout.Write(append(line, '\\n'))\n",
+   "new": "\t\t\t_ = line\n"
+  },
+  {
+   "name": "K15 после испорченной строки не читается",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\t\tbad++\n\t\t\tcontinue\n",
+   "new": "\t\t\treturn bad + 1, nil\n"
+  },
+  {
+   "name": "K16 об испорченной строке не сказано",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t} else if bad > 0 {\n",
+   "new": "\t} else if bad > 1000 {\n"
+  },
+  {
+   "name": "K17 испорченная строка остаётся навсегда",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tm.broken = bad > 0\n",
+   "new": "\tm.broken = false\n"
+  },
+  {
+   "name": "K18 длинная строка — конец чтения",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\tfor errors.Is(err, bufio.ErrBufferFull) { // такой длинной строки шлюз не писал\n\t\t\tline = nil\n\t\t\t_, err = r.ReadSlice('\\n')\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "K19 файл читают все на машине",
+   "file": "internal/llmgate/memory.go",
+   "old": "os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)",
+   "new": "os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)"
+  },
+  {
+   "name": "K20 чистку не зовут",
+   "file": "internal/llmgate/rotate.go",
+   "old": "\t\tg.memory.tidy(g.cfg.Now())\n",
+   "new": "\t\t_ = g.memory.path\n"
+  },
+  {
+   "name": "K21 разговор агента забывается",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "of := map[string]*sticky{markDown: g.clouds.talks}",
+   "new": "of := map[string]*sticky{}"
+  },
+  {
+   "name": "K22 разговор с личным забывается",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tof[markPrivate] = g.privacy.sticky\n",
+   "new": "\t\t\t_ = markPrivate\n"
+  },
+  {
+   "name": "K23 одна и та же беда — в журнал каждый раз",
+   "file": "internal/llmgate/memory.go",
+   "old": "why := err.Error(); why != m.said {",
+   "new": "why := err.Error(); why != \"\" {"
+  },
+  {
+   "name": "K24 беда вернулась — молчок",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tif err == nil {\n\t\tm.said = \"\"\n",
+   "new": "\tif err == nil {\n"
+  },
+  {
+   "name": "K25 чужой род отметки — паника",
+   "file": "internal/llmgate/memory.go",
+   "old": "\t\tif s == nil {\n\t\t\tcontinue // такого рода разговоров у шлюза с этими настройками нет\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "K26 проверка настроек создаёт файл",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tf, err := os.Open(m.path)\n",
+   "new": "\tf, err := os.OpenFile(m.path, os.O_RDONLY|os.O_CREATE, 0o600)\n"
+  },
+  {
+   "name": "K27 разговор помнится вечно",
+   "file": "internal/llmgate/memory.go",
+   "old": "\treturn ok && now.Sub(t) < s.ttl\n",
+   "new": "\treturn ok && !t.IsZero()\n"
+  },
+  {
+   "name": "K28 при старте не сказано, сколько помнится",
+   "file": "internal/llmgate/memory.go",
+   "old": "if n := m.count(); len(n) > 0 {",
+   "new": "if n := m.count(); len(n) > 100 {"
+  },
+  {
+   "name": "K29 строк в файле не считает",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tm.lines++\n\treturn f.Sync()",
+   "new": "\treturn f.Sync()"
+  },
+  {
+   "name": "K30 в файле — имя разговора",
+   "file": "internal/llmgate/memory.go",
+   "old": "return hex.AppendEncode(nil, id[:]), nil",
+   "new": "return hex.AppendEncode(nil, id[:8]), nil"
+  },
+  {
+   "name": "K31 не читается — шлюз молчит",
+   "file": "internal/llmgate/memory.go",
+   "old": "\tif err != nil {\n\t\tlog.Warn(\"which conversations",
+   "new": "\tif false {\n\t\tlog.Warn(\"which conversations"
+  },
+  {
+   "name": "K32 своя модель ответила агенту — часы не шлюза",
+   "file": "internal/llmgate/down.go",
+   "old": "g.clouds.talks.has(ex.talk(), g.cfg.Now())",
+   "new": "g.clouds.talks.has(ex.talk(), time.Now())"
+  }
+ ]
+}

@@ -404,7 +404,7 @@ code, text, left = talk([install], [
     (r"^The folder for the copies", copies), (r"^A file with the password", ""),
     (r"^Names ", "gate.office.example, localhost, 127.0.0.1"), (r"^Which one \[1\]", ""), (r"login of the first manager", ""),
     (r"^Send private requests there", ""), (r"^The model that answers", ""), (r"^Words that make a request private", "Romashka LLP"),
-    (r"^Let it answer them then", "y"),
+    (r"^Let it answer them then", "y"), (r"^How many requests it answers at once", "2"),
     (r"^Which one \[0\]", "1"), (r"^A short name", "pg-shop"), (r"manager's page calls it", "Warehouse"), (r"database's host", ""), (r"^Its port", ""),
     (r"name of the database", "shop"), (r"tables agents work with", "public.customers, public.orders"), (r"Make the server's role", ""),
     (r"^Who may change data", "ivanov, petrova"), (r"^Should a person approve large", "y"), (r"^From how many rows", "5"), (r"^Who decides", "sidorova"),
@@ -427,6 +427,7 @@ check("[postgres pg-shop]" in ini and "[system jira]" in ini and "jira-token-typ
       "the answers are kept without the keys")
 check("\nwhen_down = yes\n" in ini and [r.get("when_down") for r in json.loads(read(ETC + "/esgate/gate.json"))["routes"]] == ["local"] * 3,
       "the office's model answers the agents while the cloud does not: asked for in the wizard, on every route")
+check("\nrequests = 2\n" in ini and json.loads(read(ETC + "/esgate/gate.json")).get("max_local_requests") == 2, "and gets two requests at once, as the wizard was told")
 login = base64.b64encode(b"bot@office.example:jira-token-typed").decode()
 held = [os.path.join(d, f) for d, _, files in os.walk(ETC) for f in files if login in open(os.path.join(d, f), "rb").read().decode("latin-1")]
 check(held == [ETC + "/esmcp/jira/login.key"] and not os.path.exists(ETC + "/.install"), "the key typed in the wizard lies next to its server only: %s" % held)

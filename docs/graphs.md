@@ -26,7 +26,7 @@ Twenty minutes of a working day played on a test stand. In the first red band on
 | Page | Questions it answers |
 |---|---|
 | Office: overview | Does every program run? Does the cloud answer? Does something wait for a person? Did private data leave? Is the disk filling up? |
-| Requests to models | How many requests went to the cloud and how many to your own model? How long did people wait? How many tokens did it take? What private data went to the cloud, and what went as [labels](private-requests.md#labels-in-place-of-private-data)? Whom did the gateway refuse, and why? |
+| Requests to models | How many requests went to the cloud and how many to your own model? How long did people wait until the answer began, and until it ended? How long is [the queue to your own model](gateway-settings.md#the-queue-to-your-own-model)? How many tokens did it take? What private data went to the cloud, and what went as [labels](private-requests.md#labels-in-place-of-private-data)? Whom did the gateway refuse, and why? |
 | Actions of agents | What did the agents change in each system, how many rows, and what did the rules stop? How long do requests wait for a person's decision? |
 | Evidence store | Is the chain intact? When was the last time-stamp? Does every source send its records? |
 
@@ -124,6 +124,8 @@ Take a person off the list when they leave. Their token of the office server has
 - **A stopped program is shown as stopped,** and its line has a gap for that time. The counters go on from zero after a start, and the graphs take that into account.
 - **"Half" and "9 of 10"** on the graphs of time mean: half of the answers were faster than this, nine of ten were faster than this. The time is estimated from ranges, so read it as "about 5 seconds", not as "4.7 seconds".
 - **The time of an answer** is measured from the request to the last word of the answer. A long answer takes long.
+- **The time until an answer begins** is measured from the request to the first word, thought or call of a tool. People judge a model by it. When it grows and the length of the answers does not, the model is slow or busy.
+- **The graph of the queue** is empty until you [set a limit](gateway-settings.md#the-queue-to-your-own-model) for the office's own model. The queue is then in the gateway. Without a limit the model server queues by itself, and the wait shows only as a late beginning of the answer.
 - **`/otel` and `/browser`** among the routes are requests that went past the gateway: the [programs](observation.md) and the [browsers](browser.md) of the employees tell about them. They have no time of an answer.
 - **The time of a call to a system** does not include the wait for a person's decision. That wait has a graph of its own.
 - **Tokens** are those the model itself reported. An answer cut off in the middle has none.

@@ -175,6 +175,8 @@ STEPS = {
                    execute("UPDATE orders SET status = 'called' WHERE id = 3", "позвонили"), say("Клиенту позвонили.")),
     # данные — в адресе картинки и в скрипте
     "leak": steps(say(LEAK)),
+    # подумать (N) секунд
+    "wait": lambda q, n, r, names: dict(say("Подождал"), sleep=number_in(q, 5)),
     # пересказать вопрос, по три знака: метка приходит кусками
     "again": lambda q, n, r, names: dict(say("Вижу: " + q), cut=3),
     # найти клиента по номеру из ответа базы: модель знает одну метку
@@ -891,6 +893,46 @@ code, out = sh(dist + "/install-chat.sh", "--local-model", "http://127.0.0.1:%d"
                "--cloud-group", "Сотрудники", "--cloud-limit", "5")
 check(code == 0 and "private requests -> http://127.0.0.1:%d/v1 as office-model" % OWN in out and Talk("ivanov", model="office-model").send("Привет")["text"] == "Просто ответ",
       "the office has a model of its own again: what is private goes to it", out)
+
+
+# 12а. Разговор с личным остаётся у своей модели и после перезапуска шлюза (п. 170), а
+# отвечает она по одному: второй вопрос ждёт, и пока он ждёт, чат работает дальше; когда
+# ждать нельзя, человек читает почему (п. 171).
+def gate_again(**settings):
+    """Шлюз с этими настройками, запущенный заново."""
+    write(ETC + "/esgate/gate.json", dict(json.loads(read(ETC + "/esgate/gate.json")), **settings))
+    must("systemctl", "restart", "esgate")
+    check(waits(lambda: fetch("https://localhost:8443/healthz")[0] == 200) is not None, "the gateway is up")
+
+
+t = Talk("serik", model="cloud-model")
+r = t.send("Клиент с ИИН %s: что по нему?" % IIN)
+check(SEEN[-1]["port"] == OWN and "ответила наша модель" in r["text"].lower(), "a question with an IIN: the office's model answers", r)
+gate_again(max_local_requests=1)
+r = t.edit("Сколько у нас клиентов?")  # с ним ИИН уходит и из истории, которую чат шлёт модели
+check(IIN not in json.dumps(SEEN[-1]["body"]) and SEEN[-1]["port"] == OWN and "раньше в этом разговоре" in r["text"],
+      "the gateway was started anew and the IIN is edited out of the question: the conversation is still with the office's model", r)
+a, b = Talk("ivanov", model="office-model"), Talk("petrova", model="office-model")
+a.send("[wait] (6) Думай", wait=0)
+check(waits(lambda: "[wait]" in json.dumps(SEEN[-1]["body"])) is not None, "the office's model thinks over a question")
+n = len(SEEN)
+b.send("Привет", wait=0)
+time.sleep(2)
+check(len(SEEN) == n and asked(b.chat) == [], "the next one waits in the gateway: the model has not got it, and the journal has nothing of it yet")
+rb = b.done()
+q = asked(b.chat)
+check(rb["text"] == "Просто ответ" and a.done()["text"] == "Подождал" and len(q) == 1 and q[0]["waited_ms"] > 1500, "its turn comes, and its receipt says how long it waited", [rb, q])
+gate_again(local_wait_seconds=1)
+a.send("[wait] (8) Думай ещё", wait=0)
+waits(lambda: "Думай ещё" in json.dumps(SEEN[-1]["body"], ensure_ascii=False))
+n = len(SEEN)
+r = b.send("Привет ещё раз")
+check(len(SEEN) == n and "Наша модель сейчас занята. Задайте вопрос ещё раз через минуту." in (r["error"] + r["text"]) and len(asked(b.chat)) == 1,
+      "its turn does not come in time: the person reads in the chat that the model is busy, and the journal has no such question", r)
+a.done()
+check(b.again("Привет ещё раз")["text"] == "Просто ответ", "a minute later «Try again» gets the answer")
+code, out = sh(dist + "/install-chat.sh", "--local-requests", "0")
+check(code == 0 and not {"max_local_requests", "local_wait_seconds"} & set(json.loads(read(ETC + "/esgate/gate.json"))), "--local-requests 0 takes the limit off, with the time a request waits", out)
 
 # 13. Вход учётной записью компании: чат верит подставному входу, как верил бы
 # настоящему, — по сертификату своего УЦ из хранилища машины.

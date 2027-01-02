@@ -89,6 +89,10 @@ manager = director
 # yes: while the cloud does not answer, this model answers the agents (Claude
 # Code, Codex) for it. no, or no line: they get an error.
 #when_down = yes
+# How many requests it answers at once: 1 for Ollama, unless OLLAMA_NUM_PARALLEL
+# raises it. The others wait for their turn, what is private first. Without the
+# line it gets everything that comes.
+#requests = 1
 
 # A PostgreSQL database agents work with. The name after 'postgres' goes into
 # the access of the employees. A section for each database.
@@ -143,7 +147,7 @@ manager = director
 
 $known = @{
     office   = @("names", "certificate", "tls_cert", "tls_key", "manager", "gateway_port", "page_port")
-    model    = @("url", "name", "key_file", "words", "when_down")
+    model    = @("url", "name", "key_file", "words", "when_down", "requests")
     postgres = @("title", "host", "port", "database", "sslmode", "sslrootcert", "tables", "writers", "approve_over", "approvers", "prepare", "listen_port")
     system   = @("title", "kind", "url", "writers", "approve_over", "approvers", "listen_port")
     "1c"     = @("title", "url", "user", "password_file", "writers", "approve_over", "approvers", "listen_port")
@@ -375,6 +379,10 @@ function MakePlan($sections, $have) {
         $w = @(Words ([string] (Val $model.v "words")))
         if ($w.Count -gt 0) { $with["Terms"] = $w }
         if (Val $model.v "when_down") { $with["LocalWhenDown"] = if (YesNo $model.v["when_down"]) { "on" } else { "off" } }
+        if (Val $model.v "requests") {
+            if ($model.v["requests"] -notmatch '^\d{1,5}$') { throw "[model]: requests = $($model.v['requests']): how many requests the model answers at once, such as 1; 0 takes the limit off" }
+            $with["LocalRequests"] = [int] $model.v["requests"]
+        }
     }
     if ($with.Count -gt 0) { $null = $steps.Add(@{ what = "the gateway and the manager's page"; script = "install-server.ps1"; with = $with; of = @(@($office, $model) | Where-Object { $_ }); units = @("esgate", "esview") }) }
 
@@ -847,6 +855,10 @@ function Questions($have) {
             Write-Host "   When the cloud does not answer, this model can answer the agents (Claude Code,"
             Write-Host "   Codex) for it. A conversation it has answered then stays with it to its end."
             if (AskYes "Let it answer them then?" $false) { $m["when_down"] = "yes" }
+            Write-Host "   Ollama answers one request at a time, unless OLLAMA_NUM_PARALLEL raises that. When"
+            Write-Host "   you name the number, the others wait for their turn, what is private first."
+            $n = Ask "How many requests it answers at once, or Enter to send it everything" "" { param($a) if ($a -and $a -notmatch '^[1-9]\d{0,4}$') { "a number, such as 1" } } "1"
+            if ($n) { $m["requests"] = $n }
             $null = $out.Add(@{ kind = "model"; name = ""; v = $m })
         }
     } else {

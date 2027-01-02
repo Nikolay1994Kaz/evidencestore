@@ -99,8 +99,8 @@
   {
    "name": "T16 страница: вызовы из квитанции не берутся",
    "file": "internal/view/read.go",
-   "old": "\te.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete",
-   "new": "\te.ToolUses, e.Stop, e.Millis, e.Complete = b.ToolUses, b.Stop, b.Millis, b.Complete"
+   "old": "\te.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.First, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.First, b.Complete",
+   "new": "\te.ToolUses, e.Stop, e.Millis, e.First, e.Complete = b.ToolUses, b.Stop, b.Millis, b.First, b.Complete"
   },
   {
    "name": "T17 страница: неразобранный ответ не помечен (P-439)",

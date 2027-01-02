@@ -305,6 +305,9 @@ func (o *Office) ask(at time.Time, user string, d door, session, question, answe
 		}
 	}
 	ms, _ := b["ms"].(int)
+	if b["status"] == 200 { // слова пошли раньше, чем кончились
+		b["first_ms"] = 250 + ms/10
+	}
 	end := at.Add(time.Duration(ms) * time.Millisecond)
 	o.add(at, o.gate, user, "request", a)
 	o.add(end, o.gate, user, "response", b)

@@ -143,6 +143,8 @@ def mode(path):
 # Модель — на 127.0.0.1:18080: отвечает как Chat Completions и помнит, что к
 # ней пришло. Вторая, на 18081, — облако чата: свой список моделей и ответ.
 SEEN = []
+# Сколько вопросов «не спеша» у модели сейчас и сколько их было разом (п. 171).
+SLOW = {"now": 0, "most": 0, "lock": threading.Lock()}
 MODELS = {18080: (["gpt-check", "office-model"], "hello from the check"), 18081: (["cloud-check"], "hello from the cloud")}
 
 
@@ -165,6 +167,13 @@ class Model(BaseHTTPRequestHandler):
         SEEN.append({"path": self.path, "auth": self.headers.get("Authorization", ""), "headers": str(self.headers), "body": body,
                      "port": self.server.server_port})
         message = {"role": "assistant", "content": MODELS[self.server.server_port][1]}
+        if "не спеша" in body:
+            with SLOW["lock"]:
+                SLOW["now"] += 1
+                SLOW["most"] = max(SLOW["most"], SLOW["now"])
+            time.sleep(0.5)
+            with SLOW["lock"]:
+                SLOW["now"] -= 1
         # Пересказать вопрос: что облако прочло, то и вернулось (п. 163).
         last = (json.loads(body).get("messages") or [{}])[-1].get("content") if body.startswith("{") else ""
         if isinstance(last, str) and last.startswith("повтори"):
@@ -550,6 +559,8 @@ for args, want, what in (
         (["--local-model", "http://127.0.0.1:18080", "--term", "Romashka", "--no-term"], "--term and --no-term together", "--term with --no-term is refused"),
         (["--private-model", "office-model"], "go with --local-model", "--private-model without --local-model is refused"),
         (["--local-when-down"], "goes with a local model", "--local-when-down without a local model is refused"),
+        (["--local-requests", "1"], "goes with a local model", "--local-requests without a local model is refused"),
+        (["--local-model", "http://127.0.0.1:18080", "--local-requests", "two"], "--local-requests two: how many requests", "--local-requests that is no number is refused"),
         (["--local-model", "http://127.0.0.1:18080", "--private-model", "nope"], "has no model of this name. It lists: gpt-check, office-model.",
          "a private model the local model does not list is refused, with its list, the settings untouched"),
         (["--local-model", "http://127.0.0.1:18080", "--private-model", " office-model"], "the model's name as the local model lists it",
@@ -648,6 +659,34 @@ code, text = run(install, "--no-local-when-down")
 check(code == 0 and when_down() == [""], "--no-local-when-down turns it off")
 upstream("http://127.0.0.1:18080/v1")
 run("systemctl", "restart", "esgate")
+check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200, "the gateway answers")
+
+# 5b3. Разговор, который вела модель офиса, остаётся у неё и после перезапуска шлюза (п.
+# 170): в следующем его вопросе слова компании уже нет. А с --local-requests модель
+# получает не больше стольких запросов разом, остальные ждут в шлюзе (п. 171).
+talk = {"x-claude-code-session-id": "kept-over-a-restart"}
+code, _ = ask("договор с Ромашка Лтд, коротко", extra=talk)
+talks = glob.glob(VAR + "/esgate/keys/*.talks")
+check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-local-check" and len(talks) == 1 and mode(talks[0]) == "esgate:esgate 0600" and "kept-over" not in read(talks[0]),
+      "a conversation with the company's word is with the local model, and the gateway has written that down without its name")
+code, text = run(install, "--local-requests", "1")
+check(code == 0 and json.loads(read(GATE))["max_local_requests"] == 1 and "the office's own model gets 1 request at once; 4 more wait up to 60 seconds for their turn: private ones first" in text and
+      "It gets one request at a time, and the others wait for their turn, what is private first" in text, "--local-requests on an installed server: the check of the settings names the queue, and the last lines say it")
+check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200, "the gateway answers")
+code, _ = ask("а когда он кончается", extra=talk)
+check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-local-check" and "а когда он кончается" in SEEN[-1]["body"],
+      "the gateway was started anew, and the next question of that conversation goes to the local model as before")
+codes = []
+crowd = [threading.Thread(target=lambda n=n: codes.append(ask("не спеша, Ромашка Лтд, %d" % n)[0])) for n in range(4)]
+for x in crowd:
+    x.start()
+for x in crowd:
+    x.join()
+check(codes == [200] * 4 and SLOW["most"] == 1, "four private requests at once: the local model gets them one after another, and all are answered")
+code, text = run(install, "--local-model", "http://127.0.0.1:18080")
+check(code == 0 and json.loads(read(GATE)).get("max_local_requests") == 1, "the next run keeps the limit")
+code, text = run(install, "--local-requests", "0")
+check(code == 0 and "max_local_requests" not in json.loads(read(GATE)) and "own model gets" not in text, "--local-requests 0 takes it off")
 check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200, "the gateway answers")
 
 # 5c. install-mcp.sh: сервер esmcp службой, одной командой. Базы нет (порт 9):
@@ -1601,6 +1640,13 @@ else:
           "a chat installed before this setting existed keeps it off, and the last lines name the parameter")
     code, text = run(chat, "--local-when-down")
     check(code == 0 and cloud_when_down() == "local", "--local-when-down turns it on")
+    code, text = run(chat, "--local-requests", "2")
+    check(code == 0 and json.loads(read(GATE)).get("max_local_requests") == 2 and "which gets 2 requests at once, and the others wait for their turn" in text,
+          "--local-requests of the chat's installer: the gateway has the limit, and the last lines say it")
+    code, text = run(chat)
+    check(code == 0 and json.loads(read(GATE)).get("max_local_requests") == 2, "the next run of it keeps the limit")
+    code, text = run(chat, "--local-requests", "0")
+    check(code == 0 and "max_local_requests" not in json.loads(read(GATE)) and "which gets" not in text, "0 takes it off here too")
 
     # Какие модели своей чат показывает и с какой начинается новый разговор
     # (P-825, P-826): без --model — весь список своей модели, служебные тоже.

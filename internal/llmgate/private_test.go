@@ -271,7 +271,7 @@ func TestPrivateScanBody(t *testing.T) {
 }
 
 func TestStickyForgetsAndBounds(t *testing.T) {
-	s := &sticky{ttl: time.Hour, seen: map[string]time.Time{}}
+	s := newSticky(time.Hour)
 	now := time.Unix(1_800_000_000, 0)
 	s.mark("a", now)
 	if !s.has("a", now.Add(59*time.Minute)) || s.has("a", now.Add(time.Hour)) || s.has("b", now) || s.has("", now) {

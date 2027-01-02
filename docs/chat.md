@@ -191,6 +191,21 @@ sudo ./install-chat.sh --local-when-down
 
 `--no-local-when-down` turns it off. Name the cloud's models with `--cloud-model`: they then stay in the chat's list also when the gateway was restarted while the cloud was down.
 
+### A busy model
+
+Everybody asks the office's own model at the same time, and it answers few requests at once: Ollama one, until you raise `OLLAMA_NUM_PARALLEL`. Tell the gateway this number, and it keeps the queue:
+
+```sh
+sudo ./install-chat.sh --local-requests 1
+```
+
+- **A private question goes first.** It may not go to the cloud, so it has nobody else to ask.
+- **People take turns.** The second question of a person, or the next step of their agent, waits until the others have had one.
+- **The titles, the tags and the follow-up questions** that the chat asks for itself wait for everybody.
+- **Nobody waits longer than a minute.** Then the person reads that the model is busy, and "Try again" asks it once more.
+
+`--local-requests 0` takes the limit off. How long the queue is and how long one waits: [The queue to your own model](gateway-settings.md#the-queue-to-your-own-model). [Graphs](graphs.md) show both.
+
 ## An office without a model of its own
 
 A model of your own needs a server with a video card. Without one the chat works with a model in the cloud alone, and what is private still does not go there: the cloud gets a *label* in its place, and the gateway puts the real value back into the answer.
@@ -420,6 +435,8 @@ An employee in the chat reads one short sentence when the gateway refuses a ques
 | The service itself is refused: its token came from another address, it named nobody, or its own access or term has ended | "The chat cannot reach the AI right now. Tell your administrator: IT, ext. 204." |
 | The [assistant with the databases](#the-databases-in-the-chat) has no system that is open to the person | "This assistant works with systems that are not open to you: pg-shop. Choose another model or ask your administrator: IT, ext. 204." |
 | The assistant reaches none of its systems | "The assistant cannot reach its systems right now (pg-shop), and it must not answer for them from memory. Try again in a few minutes. If that does not help, tell your administrator: IT, ext. 204." |
+| The office's own model [is busy](#a-busy-model), and the turn of the question did not come | "Our own model is busy right now. Ask again in a minute." If the cloud was asked, the sentence also says why the cloud does not answer: something private, or an outage |
+| The gateway stops while the question waits | "The AI is being restarted. Ask again in a minute." |
 
 In an [office without a model of its own](#an-office-without-a-model-of-its-own) there is one more: the question holds what no label can stand for.
 
@@ -681,6 +698,7 @@ The first command deletes the service and the container. The chat's data and set
 | `--cloud-model ID` | all that the API lists | A model of the cloud to show in the chat. Give it once for each |
 | `--private-model ID` | needed with `--cloud` and `--local-model` together | The office's model that answers instead of the cloud, by the name the local model lists |
 | `--local-when-down`, `--no-local-when-down` | on for a cloud that this run adds | That model also answers [while the cloud does not](#while-the-cloud-does-not-answer) |
+| `--local-requests N` | no limit | How many requests the office's own model answers at once. The rest wait, [private ones first](#a-busy-model). `0` takes the limit off |
 | `--cloud-group NAME`, `--no-cloud-group` | `cloud`; everybody in an office without a model of its own | The group of the chat whose people may ask the cloud, or everybody |
 | `--cloud-limit N` | 50 | Questions a day to the cloud for each of them, 1 to 1,000,000 |
 | `--cloud-pictures`, `--no-cloud-pictures` | off | In an office without a model of its own: pictures go to the cloud, [whatever is on them](#what-the-labels-hide-and-what-not) |
@@ -826,6 +844,7 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
 | "This model is not open to you" for a person of the group | The group's name in the chat is not the one in the rules, or it has a comma or a `%` | Compare the names. The gateway's log says `the groups a service named are not taken`, with the reason, when it could not read them (at most 20 such lines a minute) |
 | `the gateway could not reach the model API` | The cloud does not answer, and nothing answers in its place | `--local-when-down`, or wait. The gateway's log names the address and the reason |
 | `the model API does not answer, and the gateway could not reach the office's own model either` | Neither of the two answers | Start the office's own model. The gateway's log names its address |
+| "Our own model is busy right now" | More people ask than it can answer within a minute | Once in a while it is so on purpose: [A busy model](#a-busy-model). If it repeats, take a faster model or a smaller one, or raise what the model server answers at once together with `--local-requests` |
 | The model answers something else, or forgets the document | The question did not fit the model's window | Turn Builtin Tools off, give the model a larger window, or attach a shorter document |
 | The page shows another model than the one chosen | The browser translated the page | Run the installer again: it switches the translation off |
 | `no MCP server of this name runs on this machine` | `--database` takes the name of a server of `install-mcp.sh` | Take a name from the message, or set the server up first |

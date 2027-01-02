@@ -127,8 +127,8 @@
   {
    "name": "GR20 время и у ответов с ошибкой",
    "file": "internal/llmgate/metrics.go",
-   "old": "\tif status != http.StatusOK || took < 0 {\n",
-   "new": "\tif status != http.StatusOK && took < 0 {\n"
+   "old": "\tif status == http.StatusOK {\n\t\tk := ",
+   "new": "\tif status == http.StatusOK || status > 0 {\n\t\tk := "
   },
   {
    "name": "GR21 ответ, которого не было, — ответ",
@@ -271,8 +271,8 @@
   {
    "name": "GR44 время есть и у хода агента",
    "file": "internal/llmgate/telemetry.go",
-   "old": "status, rb.Usage, -1)",
-   "new": "status, rb.Usage, t.last.Sub(t.start))"
+   "old": "status, rb.Usage, -1, -1)",
+   "new": "status, rb.Usage, -1, t.last.Sub(t.start))"
   },
   {
    "name": "GR45 статус в метке — какой назвал клиент",

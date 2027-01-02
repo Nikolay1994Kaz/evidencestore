@@ -108,7 +108,7 @@ const downAfter = 3
 const maxDownModels = 64
 
 // keepTalks — сколько разговор агента помнится у своей модели после её
-// последнего ответа. Номера сеансов живут в памяти: перезапуск их забывает.
+// последнего ответа, и после перезапуска тоже (memory.go).
 const keepTalks = 30 * 24 * time.Hour
 
 // skimFor, maxSkim — сколько читать тело отказа, который клиенту не уходит:
@@ -276,7 +276,7 @@ type cloudState struct {
 }
 
 func newClouds(routes []Route) *clouds {
-	cs := &clouds{times: defaultDownTimes, of: map[string]*cloudState{}, talks: &sticky{ttl: keepTalks, seen: map[string]time.Time{}}}
+	cs := &clouds{times: defaultDownTimes, of: map[string]*cloudState{}, talks: newSticky(keepTalks)}
 	cs.life, cs.die = context.WithCancel(context.Background())
 	for _, r := range routes {
 		if !r.Local {
@@ -586,7 +586,7 @@ func (c *cloudState) next(a caller, waited bool, t *downTimes, now time.Time) (t
 // firstWay — куда идёт запрос ex маршрута с when_down, пока он не ушёл никуда. К
 // своей модели — причина в ex.down.
 func (g *Gateway) firstWay(ctx context.Context, t *target, ex *exchange, full bool) (to way, why string) {
-	if stays(ex.kind) && g.clouds.talks.has(ex.talk(), time.Now()) {
+	if stays(ex.kind) && g.clouds.talks.has(ex.talk(), g.cfg.Now()) {
 		ex.down = &DownNote{Sticky: true}
 		return toOwn, ""
 	}
@@ -670,7 +670,7 @@ func (ex *exchange) look() {
 		// До клиента этот кусок ещё не дошёл: следующий запрос разговора не
 		// обгонит отметку.
 		ex.binds = false
-		ex.g.clouds.talks.mark(ex.talk(), time.Now())
+		ex.g.clouds.talks.mark(ex.talk(), ex.g.cfg.Now())
 	}
 	switch {
 	case ex.hears == nil:
@@ -853,6 +853,12 @@ func (g *Gateway) fallBack(w http.ResponseWriter, r *http.Request, t *target, fi
 		p.Count, p.Uncounted = 0, 0
 		rb.Policy = &p
 	}
+	free, ok := g.turn(w, r, t, ex, who)
+	if !ok { // и своя модель занята
+		return
+	}
+	defer free()
+	rb.Waited = ex.waited.Milliseconds()
 	if !g.admit(w, ex, rb) {
 		return
 	}

@@ -74,6 +74,10 @@ manager = director
 # Code, Codex) and the chat. no: they get an error. Without the line the chat has
 # it and the agents do not.
 #when_down = yes
+# How many requests it answers at once: 1 for Ollama, unless OLLAMA_NUM_PARALLEL
+# raises it. The others wait for their turn, what is private first. Without the
+# line it gets everything that comes.
+#requests = 1
 
 # A PostgreSQL database agents work with. The name after 'postgres' goes into
 # the access of the employees. A section for each database.
@@ -193,7 +197,7 @@ SAVED, APPLIED = ETC + "/office.ini", ETC + "/.office.applied"
 PROGRAMS = ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "evidencestore", "escollect", "esverify", "esundo")
 KNOWN = {
     "office": ("names", "certificate", "certbot_name", "tls_cert", "tls_key", "manager", "gateway_port", "page_port"),
-    "model": ("url", "name", "key_file", "words", "when_down"),
+    "model": ("url", "name", "key_file", "words", "when_down", "requests"),
     "postgres": ("title", "host", "port", "database", "sslmode", "sslrootcert", "tables", "writers", "approve_over", "approvers", "prepare", "keep_changes", "agents_only", "listen_port"),
     "system": ("title", "kind", "url", "writers", "approve_over", "approvers", "listen_port"),
     "1c": ("title", "url", "user", "password_file", "writers", "approve_over", "approvers", "listen_port"),
@@ -476,6 +480,10 @@ def plan(sections, have, here):
             args += ["--term", w]
         if model.get("when_down"):
             args.append("--local-when-down" if yes(model["when_down"]) else "--no-local-when-down")
+        if model.get("requests"):
+            if not re.fullmatch("[0-9]{1,5}", model["requests"]):
+                stop("[model]: requests = %s: how many requests the model answers at once, such as 1; 0 takes the limit off" % model["requests"])
+            args += ["--local-requests", model["requests"]]
     if office is not None or model is not None:
         steps.append(("the gateway and the manager's page", ["install-server.sh"] + args, of("office", "model"), ["esgate", "esview"]))
 
@@ -1252,6 +1260,10 @@ def questions(have, here):
             print("   When the cloud does not answer, this model can answer the agents (Claude Code,\n   Codex) for it. A conversation it has answered then stays with it to its end.")
             if ask.yes("Let it answer them then?", False):
                 m["when_down"] = "yes"
+            print("   Ollama answers one request at a time, unless OLLAMA_NUM_PARALLEL raises that. When\n   you name the number, the others wait for their turn, what is private first.")
+            n = ask.line("How many requests it answers at once, or Enter to send it everything", "", lambda a: None if not a or re.fullmatch("[1-9][0-9]{0,4}", a) else "a number, such as 1")
+            if n:
+                m["requests"] = n
             out.append(("model", "", m))
     else:
         m = office_model()

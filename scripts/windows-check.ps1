@@ -419,6 +419,8 @@ try {
     Check ($r.Code -ne 0 -and $r.Text -match 'go with -LocalModel') "-Terms without -LocalModel is refused"
     $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalWhenDown", "on")
     Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match 'goeswithalocalmodel' -and [IO.File]::ReadAllText($gateConf) -eq $before) "-LocalWhenDown on without a local model is refused"
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalRequests", "1")
+    Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match 'LocalRequestsgoeswithalocalmodel' -and [IO.File]::ReadAllText($gateConf) -eq $before) "-LocalRequests without a local model is refused"
 
     # 5b. Локальная модель — к прежним настройкам, под Windows PowerShell 5.1:
     # маршрут остаётся, у него появляется адрес локальной модели; ключ и
@@ -474,6 +476,28 @@ try {
     $g.routes[0].upstream = "http://127.0.0.1:18080/v1"
     [IO.File]::WriteAllText($gateConf, ($g | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
     Restart-Service -Name "esgate"
+
+    # 5b3. Разговор, который вела модель офиса, остаётся у неё и после перезапуска
+    # шлюза (п. 170): в следующем его вопросе слова компании уже нет. С
+    # -LocalRequests модель получает не больше стольких запросов разом (п. 171);
+    # порядок в очереди проверяют тесты программы.
+    $talk = @{ "x-es-token" = $ivanov; "Authorization" = "Bearer sk-check"; "x-claude-code-session-id" = "kept-over-a-restart" }
+    $body = [Text.Encoding]::UTF8.GetBytes('{"model":"gpt-check","messages":[{"role":"user","content":"договор с Ромашка Лтд, коротко"}]}')
+    $answer = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body -Headers $talk
+    $talks = @(Get-ChildItem (Join-Path $data "esgate\keys") -Filter "*.talks")
+    Check ($answer.StatusCode -eq 200 -and $talks.Count -eq 1 -and -not (Shared $talks[0].FullName).Contains("kept-over")) "the gateway has written down that a conversation with the company's word is with the local model, without its name"
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalRequests", "1")
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    Check ($r.Text -match $only -and $g.max_local_requests -eq 1 -and $r.Text -match "the office's own model gets 1 request at once; 4 more wait up to 60 seconds") "-LocalRequests: the settings get the limit, and their check names the queue"
+    $body = [Text.Encoding]::UTF8.GetBytes('{"model":"gpt-check","messages":[{"role":"user","content":"when does it end"}]}')
+    $answer = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body -Headers $talk
+    $seen = Shared $upstreamLog
+    $last = $seen.Substring($seen.LastIndexOf("POST /v1/chat/completions"))
+    Check ($answer.StatusCode -eq 200 -and $last.Contains("Bearer sk-local-check") -and $last.Contains("when does it end")) "the gateway was started anew, and the next question of that conversation goes to the local model as before"
+    $r = Script "pwsh" $install @("-Bin", $Bin, "-LocalModel", "http://127.0.0.1:18080")
+    Check ($r.Text -match $only -and ([IO.File]::ReadAllText($gateConf) | ConvertFrom-Json).max_local_requests -eq 1) "the next run keeps the limit"
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalRequests", "0")
+    Check ($r.Text -match $only -and -not ([IO.File]::ReadAllText($gateConf) | ConvertFrom-Json).PSObject.Properties["max_local_requests"]) "-LocalRequests 0 takes it off"
 
     # 5c. install-mcp.ps1: сервер esmcp службой, одной командой, под Windows
     # PowerShell 5.1. Базы нет (порт 9): сервер слушает и без неё. Сотрудник
