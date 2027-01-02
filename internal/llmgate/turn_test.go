@@ -340,10 +340,10 @@ func TestTurnsNeverLoseAPlace(t *testing.T) {
 		wg.Go(func() {
 			r := rand.New(rand.NewPCG(uint64(i), 1))
 			time.Sleep(time.Duration(r.IntN(40)) * time.Millisecond)
-			ctx, quit := context.WithTimeout(context.Background(), time.Duration(5+r.IntN(60))*time.Millisecond)
+			ctx, quit := context.WithTimeout(context.Background(), time.Duration(1+r.IntN(20))*time.Millisecond)
 			defer quit()
 			who := comer{fmt.Sprint("p", r.IntN(7)), turnRank(r.IntN(3))}
-			end := q.wait(ctx, context.Background(), who, time.Duration(1+r.IntN(30))*time.Millisecond)
+			end := q.wait(ctx, context.Background(), who, time.Duration(1+r.IntN(10))*time.Millisecond)
 			mu.Lock()
 			ends[end]++
 			if end == turnMine {
@@ -355,7 +355,7 @@ func TestTurnsNeverLoseAPlace(t *testing.T) {
 				t.Errorf("%d at the model, %d waiting", b, w)
 			}
 			if end == turnMine {
-				time.Sleep(time.Duration(r.IntN(3)) * time.Millisecond)
+				time.Sleep(time.Duration(r.IntN(10)) * time.Millisecond)
 				mu.Lock()
 				at--
 				mu.Unlock()
