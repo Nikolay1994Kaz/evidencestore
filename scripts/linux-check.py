@@ -461,13 +461,18 @@ def by(c):
     return [(b["name"], b["with"]) for b in c.get("by", [])], c.get("hand", False)
 
 
+def after(p):
+    """Чем стал человек в записи об изменении списка; снятый с него — ничем."""
+    return p.get("now") or {}
+
+
 def recorded(path, what="rules"):
     """Последняя запись шлюза — о файле, каким он лежит."""
     with open(path, "rb") as f:
         return latest(what).get("now") == hashlib.sha256(f.read()).hexdigest()
 
 
-check(waits(lambda: any(p.get("person") == "ivanov" and p["now"]["department"] == "Sales" and by(c) == ([(admin_name, "esgate users add")], False) and c["intact"]
+check(waits(lambda: any(p.get("person") == "ivanov" and after(p).get("department") == "Sales" and by(c) == ([(admin_name, "esgate users add")], False) and c["intact"]
                         for c in changes() for p in c["changes"])), "the gateway has recorded who put ivanov on the list, and with which command")
 listed = json.loads(read(USERS))
 next(u for u in listed["users"] if u["name"] == "ivanov")["department"] = "Склад"
@@ -1621,7 +1626,7 @@ else:
     code, text = run(chat, "--domain", "branch.example")
     check(code == 0 and service_now()["domain"] == "branch.example" and service_now()["token_sha256"] == token_sum and "names people by an email of branch.example now" in text,
           "--domain changes the domain of the chat's service and keeps its token")
-    check(waits(lambda: any(p.get("person") == "webui" and p["now"]["domain"] == "branch.example" and by(c) == ([(admin_name, "install-chat.sh")], False) for c in changes() for p in c["changes"])),
+    check(waits(lambda: any(p.get("person") == "webui" and after(p).get("domain") == "branch.example" and by(c) == ([(admin_name, "install-chat.sh")], False) for c in changes() for p in c["changes"])),
           "the gateway's record names who changed the list")
     code, text = run(chat, "--domain", "office.example")
     check(code == 0 and service_now()["domain"] == "office.example" and service_now()["token_sha256"] == token_sum, "and back")
