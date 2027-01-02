@@ -1,0 +1,393 @@
+{
+ "packages": [
+  "./internal/view/"
+ ],
+ "run": "^Test(Report|StatsStartAtZero)",
+ "note": "Отчёт за месяц для директора (DECISIONS, п. 166): счёт по людям в памяти и в PostgreSQL, по действиям, кто решал, остановки по отказам, пределы списков, кому какой отчёт.",
+ "mutations": [
+  {
+   "name": "R1 запросы других месяцев — в отчёте",
+   "file": "internal/view/report.go",
+   "old": "if !e.matches(q, text, false) {",
+   "new": "if !e.matches(q, text, false) && false {"
+  },
+  {
+   "name": "R2 локальные не сосчитаны",
+   "file": "internal/view/report.go",
+   "old": "\t\t\tp.Local++\n",
+   "new": ""
+  },
+  {
+   "name": "R3 отказанные не сосчитаны",
+   "file": "internal/view/report.go",
+   "old": "\t\t\tp.Refused++\n",
+   "new": ""
+  },
+  {
+   "name": "R4 ушедшее как есть не сосчитано",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\tp.Exposed++\n",
+   "new": ""
+  },
+  {
+   "name": "R5 какое личное ушло — не сказано",
+   "file": "internal/view/report.go",
+   "old": "kinds[e.User][k]++",
+   "new": "_ = k"
+  },
+  {
+   "name": "R6 метки не сосчитаны",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\tp.Labelled++\n",
+   "new": ""
+  },
+  {
+   "name": "R7 метки при отказе — в счёте",
+   "file": "internal/view/report.go",
+   "old": "if len(e.left(e.Labelled)) > 0 {",
+   "new": "if e.Labelled != \"\" {"
+  },
+  {
+   "name": "R8 люди вразброс",
+   "file": "internal/view/report.go",
+   "old": "\tslices.SortFunc(out, func(a, b PersonSum) int { return strings.Compare(a.User, b.User) })\n",
+   "new": ""
+  },
+  {
+   "name": "R9 из базы — все месяцы",
+   "file": "internal/view/report.go",
+   "old": "\tif w := p.where(q, false); len(w) > 0 {",
+   "new": "\tif w := p.where(q, false); false {"
+  },
+  {
+   "name": "R10 из базы — отказ правил среди облака",
+   "file": "internal/view/report.go",
+   "old": "AND refused = '' AND error <> 'refused'), count",
+   "new": "), count"
+  },
+  {
+   "name": "R11 из базы — сбой как отказ не виден",
+   "file": "internal/view/report.go",
+   "old": "count(*) FILTER (WHERE refused <> '' OR error = 'refused')",
+   "new": "count(*) FILTER (WHERE refused <> '')"
+  },
+  {
+   "name": "R12 из базы — виды чужих запросов",
+   "file": "internal/view/report.go",
+   "old": "WHERE k <> '' AND %[3]s%[2]s GROUP BY",
+   "new": "WHERE k <> '' AND %[3]s GROUP BY"
+  },
+  {
+   "name": "R13 из базы — один вид дважды",
+   "file": "internal/view/report.go",
+   "old": "count(DISTINCT req)",
+   "new": "count(*)"
+  },
+  {
+   "name": "R14 с какого времени действия известны — по отбору",
+   "file": "internal/view/report.go",
+   "old": "\t\tif r.Since.IsZero() || e.Time.Before(r.Since) {\n\t\t\tr.Since = e.Time\n\t\t}\n\t\tif !e.matches(q, \"\") {\n\t\t\tcontinue\n\t\t}\n",
+   "new": "\t\tif !e.matches(q, \"\") {\n\t\t\tcontinue\n\t\t}\n\t\tif r.Since.IsZero() || e.Time.Before(r.Since) {\n\t\t\tr.Since = e.Time\n\t\t}\n"
+  },
+  {
+   "name": "R15 действия других месяцев — в отчёте",
+   "file": "internal/view/report.go",
+   "old": "\t\tif !e.matches(q, \"\") {\n\t\t\tcontinue\n\t\t}\n\t\ts := &sums",
+   "new": "\t\ts := &sums"
+  },
+  {
+   "name": "R16 вопрос человеку — среди остановленных",
+   "file": "internal/view/report.go",
+   "old": "\t\tcase e.Ask != nil:\n\t\t\ts.Asked++\n\t\tcase e.Outcome == \"refused\":\n",
+   "new": "\t\tcase e.Outcome == \"refused\":\n\t\t\tif e.Ask != nil {\n\t\t\t\ts.Asked++\n\t\t\t}\n"
+  },
+  {
+   "name": "R17 запреты не сосчитаны",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\ts.Denied++\n",
+   "new": ""
+  },
+  {
+   "name": "R18 кто запретил — не сказано",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\t\tdecider(e.By).Denied++\n",
+   "new": ""
+  },
+  {
+   "name": "R19 запрет без имени — у человека без имени",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\tif e.By != \"\" {\n\t\t\t\t\tdecider(e.By).Denied++\n\t\t\t\t}\n",
+   "new": "\t\t\t\tdecider(e.By).Denied++\n"
+  },
+  {
+   "name": "R20 остановок нет",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\tstopped = append(stopped, e)\n",
+   "new": ""
+  },
+  {
+   "name": "R21 отмена — ещё одно изменение",
+   "file": "internal/view/report.go",
+   "old": "\t\tcase e.Undoes != \"\": // отмена — не новое изменение: она видна у того, что вернула\n",
+   "new": ""
+  },
+  {
+   "name": "R22 неизвестное число записей не названо",
+   "file": "internal/view/report.go",
+   "old": "\t\t\tif e.RowsUnknown {\n\t\t\t\ts.NoCount++\n\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "R23 отменённое не видно",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\ts.Undone++\n",
+   "new": ""
+  },
+  {
+   "name": "R24 откат человека — не откат",
+   "file": "internal/view/report.go",
+   "old": " || u.Tool == toolUndo && u.Outcome == \"pending\"",
+   "new": ""
+  },
+  {
+   "name": "R25 начатый откат агента — откат",
+   "file": "internal/view/report.go",
+   "old": "u.Tool == toolUndo && u.Outcome == \"pending\"",
+   "new": "u.Outcome == \"pending\""
+  },
+  {
+   "name": "R26 разрешённое не сосчитано",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\ts.Allowed++\n",
+   "new": ""
+  },
+  {
+   "name": "R27 кто разрешил — не сказано",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\td.Allowed++\n",
+   "new": ""
+  },
+  {
+   "name": "R28 сколько записей разрешили — не сказано",
+   "file": "internal/view/report.go",
+   "old": "\t\t\t\td.Rows += e.Rows\n",
+   "new": ""
+  },
+  {
+   "name": "R29 не вышло — неизвестно чем",
+   "file": "internal/view/report.go",
+   "old": "\t\tcase e.Outcome == \"failed\":\n\t\t\ts.Failed++\n",
+   "new": ""
+  },
+  {
+   "name": "R30 системы, где ничего не было, — строками из нулей",
+   "file": "internal/view/report.go",
+   "old": "\t\tif (s != SystemSum{Name: s.Name}) {\n",
+   "new": "\t\tif true {\n"
+  },
+  {
+   "name": "R31 пустые системы — null",
+   "file": "internal/view/report.go",
+   "old": "\tr.Systems = []SystemSum{}\n",
+   "new": ""
+  },
+  {
+   "name": "R32 решавшие вразброс",
+   "file": "internal/view/report.go",
+   "old": "\t\tif d := y.Allowed + y.Denied - x.Allowed - x.Denied; d != 0 {\n\t\t\treturn d\n\t\t}\n\t\treturn strings.Compare(x.Name, y.Name)",
+   "new": "\t\treturn strings.Compare(y.Name, x.Name)"
+  },
+  {
+   "name": "R33 крупнейшие — мельчайшие",
+   "file": "internal/view/report.go",
+   "old": "return changed[i].Rows > changed[j].Rows",
+   "new": "return changed[i].Rows < changed[j].Rows"
+  },
+  {
+   "name": "R34 крупнейших — без предела",
+   "file": "internal/view/report.go",
+   "old": "if len(r.Largest) == maxReportLargest || e.Rows < 2 {",
+   "new": "if e.Rows < 2 {"
+  },
+  {
+   "name": "R35 одна запись — среди крупнейших",
+   "file": "internal/view/report.go",
+   "old": " || e.Rows < 2 {",
+   "new": " {"
+  },
+  {
+   "name": "R36 остановки слиты в одну",
+   "file": "internal/view/report.go",
+   "old": "if !ok || e.Time.Sub(out[i].Last) > stopGap {",
+   "new": "if !ok {"
+  },
+  {
+   "name": "R37 каждый отказ — остановка",
+   "file": "internal/view/report.go",
+   "old": "if !ok || e.Time.Sub(out[i].Last) > stopGap {",
+   "new": "if ok || true {"
+  },
+  {
+   "name": "R38 последний отказ не двигается",
+   "file": "internal/view/report.go",
+   "old": "\t\tout[i].Last = e.Time\n",
+   "new": "\t\tif out[i].Last.IsZero() {\n\t\t\tout[i].Last = e.Time\n\t\t}\n"
+  },
+  {
+   "name": "R39 отчёт — и своему журналу",
+   "file": "internal/view/report.go",
+   "old": "\tif v.own {\n\t\ts.fail",
+   "new": "\tif false {\n\t\ts.fail"
+  },
+  {
+   "name": "R40 отчёт без времени — обо всём",
+   "file": "internal/view/report.go",
+   "old": "\tif q.From.IsZero() || !q.To.After(q.From) {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "R41 просмотр отчёта не записан",
+   "file": "internal/view/report.go",
+   "old": "\tif !s.viewed(w, ViewEvent{Viewer: v.name, What: \"report\", ",
+   "new": "\tif false && !s.viewed(w, ViewEvent{Viewer: v.name, What: \"report\", "
+  },
+  {
+   "name": "R42 отчёт об отделе — обо всём офисе",
+   "file": "internal/view/report.go",
+   "old": "All: v.all && dept == \"\"",
+   "new": "All: v.all"
+  },
+  {
+   "name": "R43 о каком отделе — не сказано",
+   "file": "internal/view/report.go",
+   "old": "\t\trep.Departments = []string{dept}\n",
+   "new": "\t\t_ = dept\n"
+  },
+  {
+   "name": "R44 с какого времени известны запросы — не сказано",
+   "file": "internal/view/report.go",
+   "old": "rep.Since, rep.Receipts, rep.NotIntact = st.Since, st.Receipts, st.NotIntact",
+   "new": "rep.Receipts, rep.NotIntact = st.Receipts, st.NotIntact"
+  },
+  {
+   "name": "R45 отделов нет",
+   "file": "internal/view/report.go",
+   "old": "\t\tp.Department = of[p.User]\n",
+   "new": "\t\t_ = of\n"
+  },
+  {
+   "name": "R46 в отделе один человек",
+   "file": "internal/view/report.go",
+   "old": "\t\tt.People++\n",
+   "new": "\t\tt.People = 1\n"
+  },
+  {
+   "name": "R47 чьё личное ушло — не сказано",
+   "file": "internal/view/report.go",
+   "old": "\t\t\trep.Leaks = append(rep.Leaks, p)\n",
+   "new": ""
+  },
+  {
+   "name": "R48 утечки вразброс",
+   "file": "internal/view/report.go",
+   "old": "\tslices.SortStableFunc(rep.Leaks, func(a, b PersonSum) int { return b.Exposed - a.Exposed })\n",
+   "new": ""
+  },
+  {
+   "name": "R49 имён без предела",
+   "file": "internal/view/report.go",
+   "old": "\tif n := len(rep.Leaks) - maxReportLeaks; n > 0 {",
+   "new": "\tif n := 0; n > 0 {"
+  },
+  {
+   "name": "R50 действия чужих отделов — в отчёте",
+   "file": "internal/view/report.go",
+   "old": "s.acts.Report(ActionQuery{From: q.From, To: q.To, Only: q.Only})",
+   "new": "s.acts.Report(ActionQuery{From: q.From, To: q.To})"
+  },
+  {
+   "name": "R51 цел ли журнал действий — не сказано",
+   "file": "internal/view/report.go",
+   "old": "\t\trep.NotIntact += as.NotIntact\n",
+   "new": ""
+  },
+  {
+   "name": "R52 смены правил — каждому",
+   "file": "internal/view/report.go",
+   "old": "\tif rep.All {\n\t\tlist, err",
+   "new": "\tif true {\n\t\tlist, err"
+  },
+  {
+   "name": "R53 первая запись — смена",
+   "file": "internal/view/report.go",
+   "old": "if c.First || c.Time.Before(q.From)",
+   "new": "if c.Time.Before(q.From)"
+  },
+  {
+   "name": "R54 смены других месяцев",
+   "file": "internal/view/report.go",
+   "old": " || c.Time.Before(q.From) || !c.Time.Before(q.To) {",
+   "new": " {"
+  },
+  {
+   "name": "R55 смен — без предела",
+   "file": "internal/view/report.go",
+   "old": "\t\t\tif len(rep.Settings) == maxReportSettings {\n\t\t\t\trep.SettingsMore++\n\t\t\t\tcontinue\n\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "R57 проверенный — без проверки",
+   "file": "internal/view/report.go",
+   "old": "return e.Answered && !e.Checked && e.Exposed",
+   "new": "return e.Answered && e.Exposed"
+  },
+  {
+   "name": "R58 найденное — без проверки",
+   "file": "internal/view/report.go",
+   "old": "!e.Checked && e.Exposed == \"\" && e.Labelled == \"\"",
+   "new": "!e.Checked && e.Labelled == \"\""
+  },
+  {
+   "name": "R59 с метками — без проверки",
+   "file": "internal/view/report.go",
+   "old": " && e.Labelled == \"\" && len(e.left(\"-\")) > 0",
+   "new": " && len(e.left(\"-\")) > 0"
+  },
+  {
+   "name": "R60 не ушедшее — без проверки",
+   "file": "internal/view/report.go",
+   "old": " && len(e.left(\"-\")) > 0",
+   "new": ""
+  },
+  {
+   "name": "R61 ещё без ответа — без проверки",
+   "file": "internal/view/report.go",
+   "old": "return e.Answered && !e.Checked",
+   "new": "return !e.Checked"
+  },
+  {
+   "name": "R62 из базы — проверенный при запросе без проверки",
+   "file": "internal/view/report.go",
+   "old": " AND request NOT LIKE '%\"checked\":true%'",
+   "new": ""
+  },
+  {
+   "name": "R63 из базы — проверенный при ответе без проверки",
+   "file": "internal/view/report.go",
+   "old": " AND response NOT LIKE '%\"checked\":true%'",
+   "new": ""
+  },
+  {
+   "name": "R65 сколько без проверки — не сказано",
+   "file": "internal/view/report.go",
+   "old": "\t\trep.Unchecked += p.Unchecked\n",
+   "new": ""
+  },
+  {
+   "name": "R56 адреса отчёта нет",
+   "file": "internal/view/server.go",
+   "old": "\ts.mux.HandleFunc(\"GET /api/report\", s.auth(\"report\", s.report))\n",
+   "new": ""
+  }
+ ]
+}

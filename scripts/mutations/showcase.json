@@ -1,0 +1,172 @@
+{
+ "packages": [
+  "./internal/showcase/",
+  "./scripts/showcase/"
+ ],
+ "run": "^Test(Office|WhoSees|Forged|Dress|Write|BarSpeaks)",
+ "note": "Витрина (DECISIONS, п. 168): журнал выдуманного офиса в любой день и на обоих языках, кто что видит, подменённая запись, сборка страницы.",
+ "mutations": [
+  {
+   "name": "V1 журнал из будущего",
+   "file": "internal/showcase/office.go",
+   "old": "for n < len(o.queue) && !o.queue[n].at.After(now) {",
+   "new": "for n < len(o.queue) {"
+  },
+  {
+   "name": "V2 события не по порядку",
+   "file": "internal/showcase/office.go",
+   "old": "\tslices.SortStableFunc(o.queue, func(a, b event) int { return a.at.Compare(b.at) })\n",
+   "new": "\t_ = slices.Max[[]int]\n"
+  },
+  {
+   "name": "V3 порядок дней по времени записи",
+   "file": "internal/showcase/office.go",
+   "old": "return errors.Join(err, f.Close(), os.Chtimes(c.file, c.last, c.last))",
+   "new": "return errors.Join(err, f.Close())"
+  },
+  {
+   "name": "V4 прежний день затёрт",
+   "file": "internal/showcase/office.go",
+   "old": "\t\t\tif err := os.Rename(e.to.file, e.to.file+\".\"+day+\"-235959\"); err != nil {",
+   "new": "\t\t\tif err := os.Remove(e.to.file); err != nil {"
+  },
+  {
+   "name": "V5 журнал — с прошлого месяца",
+   "file": "internal/showcase/office.go",
+   "old": "first := last.AddDate(0, -1, 0)",
+   "new": "first := last"
+  },
+  {
+   "name": "V6 месяц посчитан от 31 числа",
+   "file": "internal/showcase/office.go",
+   "old": "last := time.Date(now.Year(), now.Month()-1, 1, 0, 0, 0, 0, now.Location())",
+   "new": "last := now.AddDate(0, -1, 0)\n\tlast = time.Date(last.Year(), last.Month(), 1, 0, 0, 0, 0, now.Location())"
+  },
+  {
+   "name": "V7 ошибки с отменой нет",
+   "file": "internal/showcase/office.go",
+   "old": "\to.mistake(last.AddDate(0, 0, 9).Add(14*time.Hour + 12*time.Minute))\n",
+   "new": ""
+  },
+  {
+   "name": "V8 запрета нет",
+   "file": "internal/showcase/office.go",
+   "old": "\to.denied(last.AddDate(0, 0, 15).Add(16*time.Hour + 5*time.Minute))\n",
+   "new": ""
+  },
+  {
+   "name": "V9 остановки нет",
+   "file": "internal/showcase/office.go",
+   "old": "\to.stopped(last.AddDate(0, 0, 20).Add(11*time.Hour + 40*time.Minute))\n",
+   "new": ""
+  },
+  {
+   "name": "V10 новое не приходит",
+   "file": "internal/showcase/office.go",
+   "old": "for at := now.Add(20 * time.Second); at.Before(now.Add(ahead)); at",
+   "new": "for at := now.Add(20 * time.Second); false; at"
+  },
+  {
+   "name": "V11 по-английски — по-русски",
+   "file": "internal/showcase/office.go",
+   "old": "\tif o.en {\n\t\treturn t.en\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "V12 токен сотрудника — не его",
+   "file": "internal/showcase/office.go",
+   "old": "p(\"ivanov\", sales, EmployeeToken, \"llm\",",
+   "new": "p(\"ivanov\", sales, \"\", \"llm\","
+  },
+  {
+   "name": "V13 руководитель видит всех",
+   "file": "internal/showcase/office.go",
+   "old": "\thead.Sees = []string{o.say(sales)}\n",
+   "new": "\thead.Sees = []string{\"*\"}\n"
+  },
+  {
+   "name": "V14 русское слово в английском офисе",
+   "file": "internal/showcase/scenes.go",
+   "old": "\"an order to the supplier\"",
+   "new": "\"заявка to the supplier\""
+  },
+  {
+   "name": "V15 исхода у действия нет",
+   "file": "internal/showcase/scenes.go",
+   "old": "\to.add(end, c, id, \"outcome\", done)\n",
+   "new": "\tif tool != \"execute\" {\n\t\to.add(end, c, id, \"outcome\", done)\n\t}\n"
+  },
+  {
+   "name": "V16 отмена не названа",
+   "file": "internal/showcase/scenes.go",
+   "old": "m{\"undoes\": wrong, \"xid\": \"84022\"}",
+   "new": "m{\"xid\": \"84022\"}"
+  },
+  {
+   "name": "V17 кто запретил — не сказано",
+   "file": "internal/showcase/scenes.go",
+   "old": "\"cause\": \"denied\", \"by\": \"akhmetova\"",
+   "new": "\"cause\": \"denied\""
+  },
+  {
+   "name": "V18 подмена подписана заново",
+   "file": "internal/showcase/site.go",
+   "old": "\tchanged := bytes.Replace(line, []byte(was), []byte(now2), 1)\n",
+   "new": "\tchanged := append(bytes.Replace(line, []byte(now2), []byte(was), 1), ' ')\n"
+  },
+  {
+   "name": "V19 страница новое не читает",
+   "file": "internal/showcase/site.go",
+   "old": "\tif s.now().Sub(s.read) >= time.Second {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "V20 своего журнала у сотрудника нет",
+   "file": "internal/showcase/site.go",
+   "old": "OwnJournal: true, ",
+   "new": ""
+  },
+  {
+   "name": "V21 полоска — после скриптов страницы",
+   "file": "scripts/showcase/main.go",
+   "old": "\ti := strings.Index(s, first)\n",
+   "new": "\ti := strings.LastIndex(s, first)\n"
+  },
+  {
+   "name": "V22 запретов у страницы нет",
+   "file": "scripts/showcase/main.go",
+   "old": "\"\\n\" + policy + \"\\n\" + ",
+   "new": "\"\\n\" + "
+  },
+  {
+   "name": "V23 по-английски — русское описание",
+   "file": "scripts/showcase/main.go",
+   "old": "\tif english {\n\t\ttitle, about =",
+   "new": "\tif false {\n\t\ttitle, about ="
+  },
+  {
+   "name": "V24 чужая папка стёрта",
+   "file": "scripts/showcase/main.go",
+   "old": "\t\t\treturn fmt.Errorf(\"%s is not empty and is not a demo: name another folder\", out)\n",
+   "new": ""
+  },
+  {
+   "name": "V25 прежняя витрина не убрана",
+   "file": "scripts/showcase/main.go",
+   "old": "\t\tif err := os.RemoveAll(out); err != nil {\n\t\t\treturn err\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "V26 слова полоски без перевода",
+   "file": "scripts/showcase/site/showcase.js",
+   "old": "say(\"Подменить запись\", \"Forge a record\")",
+   "new": "\"Подменить запись\""
+  },
+  {
+   "name": "V27 английская страница ищет стили рядом",
+   "file": "scripts/showcase/main.go",
+   "old": "href=\"` + root + `showcase.css\"",
+   "new": "href=\"showcase.css\""
+  }
+ ]
+}

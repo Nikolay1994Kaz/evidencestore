@@ -220,7 +220,7 @@ The folder holds everything of `esme`:
 - **It is a journal for you, not evidence against you or the agent.** The receipts are signed and chained as everywhere in evidencestore. But the key lies in the account in which the agents work, and so do the journal and the copies. An agent that wants to can rewrite all of it. Evidence needs a gateway on another machine and the store ([How it works](how-it-works.md#three-layers)).
 - **Your own computer, with no strangers on it.** The page and the journal take only your token, but a port belongs to whoever takes it first. On a machine shared with other people, one of them could take it while `esme` is not running. The agents would then send their log there. At the start of a conversation `esme` checks who is at the port, and tells you when it is not `esme`.
 - **What the journal knows, the clients say.** What [observation](observation.md#limits) does not see is not here either: AI sites in the browser, the files that Codex has read, programs other than these two.
-- **The page of the journal is in Russian.** The commands and their output are in English.
+- **The page of the journal opens in Russian.** The link «English» in its header opens it in English. The commands and their output are in English.
 - **With the real clients it was run on Linux only.** On Windows and macOS its tests pass ([How it was tested](testing.md)).
 
 ### What is not copied

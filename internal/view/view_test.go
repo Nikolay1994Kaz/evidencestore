@@ -380,6 +380,9 @@ func TestPageFilesAreThere(t *testing.T) {
 		t.Fatalf("index.html names %d files, want the icon, the styles and the script", len(refs))
 	}
 	for _, m := range refs {
+		if m[1] == "en/" { // страница по-английски собирается из этой же (TestEnglishPageIsServed)
+			continue
+		}
 		if raw, err := ui.ReadFile("ui/" + m[1]); err != nil || len(raw) == 0 {
 			t.Errorf("index.html names %s: %v", m[1], err)
 		}

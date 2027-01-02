@@ -1217,6 +1217,8 @@ type Source interface {
 	Question(c Carrier) (*Question, error)
 	// Смены правил и людей (settings.go), новые сверху.
 	ListSettings() ([]Settings, error)
+	// Счёт по людям под отбором — для отчёта (report.go).
+	ListPeople(q Query) ([]PersonSum, error)
 }
 
 func (ix *Index) ListRequests(q Query) ([]Entry, error) { return ix.Requests(q), nil }

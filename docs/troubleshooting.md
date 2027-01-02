@@ -4,7 +4,7 @@
 
 The messages an administrator meets most often, with their cause and what to do. The page of each part has a longer list under "If something goes wrong"; the links are under each table.
 
-**How to search.** Press Ctrl+F and type three or four words of the message, without names and numbers. In the tables `…` stands for a name, a path, a number or the rest of the message. The texts in «» are Russian: the manager's page and the page of approvals exist only in Russian.
+**How to search.** Press Ctrl+F and type three or four words of the message, without names and numbers. In the tables `…` stands for a name, a path, a number or the rest of the message. The texts in «» are Russian: the page of approvals exists only in Russian, and the manager's page opens in Russian. If you read the manager's page in English, switch to «Русский» in its header to find a message here.
 
 ## On this page
 

@@ -246,7 +246,7 @@ The main packages of `internal/`:
 | Approvals | `approval` (what a request and a decision are), `approver` (the page) |
 | Undo | `pgundo`; `fileundo` for the files of `esme` |
 | People and rules | `users`, `policy` |
-| The manager's page | `view` |
+| The manager's page | `view`, `showcase` (the made-up office of the [demo](demo.md)) |
 | The employee's machine | `clientsetup`, `openurl` |
 | Used by many | `pgwire` (the client of the PostgreSQL protocol), `strictjson` and `utf8file` (settings files), `tlsreload`, `metrics`, `lastseen` (the last versions of a file that a process has read), `winacl` (who can read a file on Windows), `pki` (certificates for demos and tests), `version` |
 
@@ -261,7 +261,7 @@ A map of the code with the path of one record through it is in [`docs/dev/ARCHIT
 
 **A weakness goes another way.** Do not open an issue or a pull request for it. Report it privately: [SECURITY.md](../SECURITY.md).
 
-**Languages.** Comments in the code, commit messages and the notes in [`docs/dev/`](dev/) are in Russian. What the programs print and this documentation are in English. The manager's page and the page of approvals are in Russian.
+**Languages.** Comments in the code, commit messages and the notes in [`docs/dev/`](dev/) are in Russian. What the programs print and this documentation are in English. The manager's page and the page of approvals are written in Russian. The manager's page is also served in English: every Russian string in `internal/view/ui/` has its translation in `internal/view/en.json`, and a test fails when one is missing.
 
 What is on `master` and in no release yet is listed in [`docs/releases/unreleased.md`](releases/unreleased.md). The licence is Apache 2.0.
 

@@ -27,8 +27,12 @@ func TestCoreContract(t *testing.T) {
 	coretest.Run(t, coretest.Adapter{
 		New: func(t *testing.T, agent string, r mcpcore.Receipts, lim mcpcore.Limits, log *slog.Logger, sys *coretest.System) *mcpcore.Core {
 			c := newCRM(t, sys)
-			return New(quick(Config{Agent: agent, Description: parse(t, crmFile), Address: c.address(), Limits: lim, Approvals: sys.Approvals,
-				ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway}), log).Core()
+			cfg := quick(Config{Agent: agent, Description: parse(t, crmFile), Address: c.address(), Limits: lim, Approvals: sys.Approvals,
+				ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway})
+			if sys.Patient {
+				cfg.ActionTimeout = time.Minute
+			}
+			return New(cfg, log).Core()
 		},
 		Tool: "update_deal", Args: `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}`,
 		OneCall: true, NoLog: true, Next: `{"id":410,"fields":{"STAGE_ID":"LOSE"},"reason":"not paid after all"}`,

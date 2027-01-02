@@ -4,11 +4,13 @@
 
 The manager's page (`esview`) shows who asked the models what, what came back, and what the agents did in the company's databases. It reads the [receipts](gateway-receipts.md) that the [gateway](llm-gateway.md) writes, and checks the signature and the chain of each one. The first half of this page is for the person who reads it: a manager, a security officer or an employee. The second half is for the administrator.
 
-The page itself is in Russian. The words that stand on it are given here with their meaning.
+The page is in Russian. The link «English» in its header opens the same page in English, at `/en/`. The words of the Russian page are given here in «…», with their meaning.
+
+To look at the page before you install anything, open the [demo](demo.md): the same page over the journal of a made-up office, in your browser.
 
 **On this page**
 
-- For the reader: [Open the page](#open-the-page), [Who sees what](#who-sees-what), [The list of requests](#the-list-of-requests), [Who is silent](#who-is-silent), [Tasks](#tasks), [Everyone's own journal](#everyones-own-journal), [What agents did in the databases](#what-agents-did-in-the-databases), [Rules and people](#rules-and-people)
+- For the reader: [Open the page](#open-the-page), [Who sees what](#who-sees-what), [The list of requests](#the-list-of-requests), [Who is silent](#who-is-silent), [Tasks](#tasks), [Everyone's own journal](#everyones-own-journal), [What agents did in the databases](#what-agents-did-in-the-databases), [Rules and people](#rules-and-people), [The report of a month](#the-report-of-a-month)
 - [What the page proves and what it does not](#what-the-page-proves-and-what-it-does-not)
 - For the administrator: [Set it up](#set-it-up), [Settings](#reference-settings), [Who looked at what](#who-looked-at-what), [The list in Postgres](#the-list-in-postgres), [The API](#reference-the-api)
 - [If something goes wrong](#if-something-goes-wrong)
@@ -205,6 +207,34 @@ The tab «Правила и люди» shows who was let in and shut out, and wh
 
 Only a person who sees everyone (`"sees": ["*"]`) has this tab: the records hold the names and the rights of all. It is there when the gateway has recorded something. The latest 500 changes are shown; the rest are in the [receipts](gateway-receipts.md#a-change-of-the-rules-or-of-the-people) and in the store.
 
+## The report of a month
+
+The tab «Отчёт за месяц» is a page for a director: how much the office asked the models, what private data went to the cloud, what the agents changed and who allowed it. The button prints it or saves it as a PDF. A usual month takes one A4 sheet.
+
+![The report of a month on one sheet: in December ten employees and agents sent 416 requests, the phone number of a customer went to the cloud as it was in two of them, agents changed 2,431 records in three systems, a person allowed 12 changes and denied one, and all agents were stopped once](assets/report.png)
+
+*The report of a made-up office. In red is what a director should ask about.*
+
+It opens on the last month that is over. Choose another month, or a department, above it.
+
+| On the page | Meaning |
+|---|---|
+| «Личное ушло в облако как есть» | Requests whose private data the cloud saw: [what went to the cloud all the same](private-requests.md#what-went-to-the-cloud-all-the-same). Below stand the ten people with the most of them, and what it was |
+| «Вместо личного облако получило метки» | Requests where [labels](private-requests.md#labels-in-place-of-private-data) stood for it |
+| «Ушло в облако без проверки на личное» | Requests that nobody looked into: the [check](private-requests.md) is off for the route, or the body could not be read. The line is there when there are such requests, and then the report does not say that nothing private went |
+| «Не отправлено: правила или гриф» | Requests that the gateway refused |
+| «Изменений», «Записей» | The actions that were committed, and the records in them by the word of the system. «+ ?» means that for some of them the system did not say. An undo is not one more change: it is counted in «Отменено» |
+| «Остановлено» | Calls that a rule, a limit or a person stopped before they changed anything. A question to a person is not among them: how many there were stands under «Кто разрешал» |
+| «Крупнейшие» | The five changes with the most records, and who allowed each |
+| «Кто разрешал» | Who decided on the [page of approvals](approvals.md), how many records they let change, and how often they said no. A "no" is counted when the agent came back for the answer |
+| «остановка всех агентов» | When a person [stopped the agents](approvals.md#stop-all-agents), from the first refused call to the last, and how many were refused. A stop during which no agent called is not seen here |
+| «Правила и люди» | The [changes of the rules and of the people](#rules-and-people), the latest twenty. Only for a person who sees everyone |
+| «Журнал цел» | Every receipt that the page has read fits its signature and its place in the chain. If not, this line is red and says how many do not |
+
+**Who has it:** a person who sees everyone, and the head of a department for the departments they see. In one's own journal there is no such tab.
+
+**What it does not know.** The report counts the receipts that the page has, and the month goes by the clock of the computer where the page is open. The list [in memory](#the-list-in-postgres) begins with the oldest file that is still there, and of the actions the page keeps the latest 50,000. If that is later than the beginning of the month, the report says from which day it counts. The month before stands beside only when the page knows all of it. What did not pass through the gateway and the servers is in no receipt, and so not in the report.
+
 ## What the page proves and what it does not
 
 - **A changed receipt is marked.** If a receipt was changed in the file, taken out of the middle of the chain or signed with another key, its signature or its link does not fit the public key. The row says «не цела» (not intact), and the header counts such receipts, except in your own journal. For the rest, the row goes by the receipts that did check. An action known only from such a receipt is shown by it, with the mark.
@@ -325,14 +355,14 @@ With `own_journal` and many people on the page, raise `max_requests`: each open 
 
 ## Who looked at what
 
-Each request or action that somebody opens is a line in the view log: the time, who looked (`token` for the shared token), what they opened, and whose it was. A new filter of the list, of the counts or of the employees is a line too, and again after 10 minutes. What people look at in their own journal is written in the same way.
+Each request or action that somebody opens is a line in the view log: the time, who looked (`token` for the shared token), what they opened, and whose it was. A new filter of the list, of the counts or of the employees is a line too, and again after 10 minutes. So is a report of a month. What people look at in their own journal is written in the same way.
 
 A line is JSON:
 
 | Field | What it holds |
 |---|---|
 | `time`, `viewer` | When, and who looked |
-| `what` | `request`, `requests`, `routes`, `users`, `ticket`, `tickets`, `action`, `actions` or `settings`, the tab [«Правила и люди»](#rules-and-people) |
+| `what` | `request`, `requests`, `routes`, `users`, `ticket`, `tickets`, `action`, `actions`, `report` or `settings`, the tab [«Правила и люди»](#rules-and-people) |
 | `req`, `user` | The number of the opened request or action, and whose it is |
 | `query` | The filter: `user`, `department`, `from`, `to`, `q`, `route`, `why`, `session`, `ticket`, `source`, `outcome` |
 
@@ -421,6 +451,7 @@ Every call needs `Authorization: Bearer <token>` and shows what that person may 
 | `GET /api/actions?user=&department=&from=&to=&q=&source=&outcome=&before=&limit=` | `{"status": …, "actions": […], "reads": […]}`. `outcome`: `committed`, `refused`, `failed`, `unknown`, `pending` |
 | `GET /api/actions/{ref}` | One action with its whole text |
 | `GET /api/settings` | The latest 500 changes of the rules and of the people, newest first: the [body of each receipt](gateway-receipts.md#a-change-of-the-rules-or-of-the-people) with its `time` and `seq`, `intact` and `problem`. `403` for a person who does not see everyone |
+| `GET /api/report?from=&to=&department=` | [The report](#the-report-of-a-month) of a time: `requests`, `people`, `routes` as above, `teams` (departments), `unchecked` (requests to the cloud that were not checked for private data), `leaks` (the people whose private data went, `leaks_more` beyond the first ten), `actions` with `systems`, `deciders`, `largest` and `stops`, `settings`, `receipts`, `not_intact`, and `since`, from when the page knows requests (`actions.since`, actions). `403` for a person who sees only themselves |
 | `POST /api/passes`, `POST /api/passes/redeem` | A one-time pass, and the token for it |
 
 `from` and `to` are RFC 3339 times, or `YYYY-MM-DD` for a day in UTC. `limit` is the number of rows: 100 by default, 500 at most. For the next page, put the number of the last row (`req` of a request, `ref` of an action) into `before`. A call over `max_requests` gets `503` with `Retry-After: 2`.
@@ -474,7 +505,7 @@ In the list a row carries the first 2,000 bytes of the reason and of the error. 
 
 ## Limits
 
-- The page is in Russian only.
+- The page is in Russian and in English. What the gateway and the servers wrote themselves, such as the reason of a refusal in the card of an action, is in English on both.
 - A person is shown by their login name, `ivanov`. There is no field for the full name.
 - Reads are not listed one by one, and without [receipts of reads](reads.md) there is no summary.
 - `esundo` writes no outcome, so an undo by a person stays «откат начат».
