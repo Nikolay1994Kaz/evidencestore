@@ -10,7 +10,9 @@ package view
 // говорит сам: пустой месяц и месяц, которого страница не застала, — не одно и то же.
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -24,6 +26,7 @@ import (
 const (
 	maxReportLeaks    = 10
 	maxReportLargest  = 5
+	maxReportSpenders = 10
 	maxReportSettings = 20
 	// stopGap — отказы остановленным агентам с таким промежутком — уже другая остановка.
 	stopGap = 12 * time.Hour
@@ -42,6 +45,15 @@ type PersonSum struct {
 	// Unchecked — ушло в облако, а проверено ли на личное — нет: проверка выключена или тело не
 	// прочиталось. Без этого счёта «личного не ушло» говорил бы и отчёт, где никто не смотрел.
 	Unchecked int `json:"unchecked"`
+	// TokensCloud, TokensLocal — сколько токенов прочли и написали для него модели облака и своя;
+	// TokensDay — облако в самые большие его сутки: по ним выбирают предел в правиле (п. 173).
+	TokensCloud int64 `json:"tokens_cloud"`
+	TokensLocal int64 `json:"tokens_local"`
+	TokensDay   int64 `json:"tokens_day"`
+	// Estimated — у скольких ответов токены прикинул шлюз, Uncounted — у скольких они
+	// неизвестны.
+	Estimated int `json:"estimated"`
+	Uncounted int `json:"uncounted"`
 	// Kinds — какое личное ушло у него в облако как есть и в скольких запросах.
 	Kinds []Find `json:"kinds,omitempty"`
 }
@@ -51,12 +63,13 @@ func (e *Entry) unchecked() bool {
 	return e.Answered && !e.Checked && e.Exposed == "" && e.Labelled == "" && len(e.left("-")) > 0
 }
 
-// ListPeople — счёт по людям под отбором q, по имени.
+// ListPeople — счёт по людям под отбором q, по имени. Сутки — от начала отбора: у отчёта это
+// полночь смотрящего.
 func (ix *Index) ListPeople(q Query) ([]PersonSum, error) {
 	text := strings.ToLower(q.Text)
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	sums, kinds := map[string]*PersonSum{}, map[string]map[string]int{}
+	sums, kinds, days := map[string]*PersonSum{}, map[string]map[string]int{}, map[string]map[int64]int64{}
 	for _, e := range ix.entries {
 		if !e.matches(q, text, false) {
 			continue
@@ -64,16 +77,27 @@ func (ix *Index) ListPeople(q Query) ([]PersonSum, error) {
 		p := sums[e.User]
 		if p == nil {
 			p = &PersonSum{User: e.User}
-			sums[e.User], kinds[e.User] = p, map[string]int{}
+			sums[e.User], kinds[e.User], days[e.User] = p, map[string]int{}, map[int64]int64{}
 		}
 		p.Requests++
+		if e.Estimated {
+			p.Estimated++
+		}
+		if e.Uncounted {
+			p.Uncounted++
+		}
 		switch e.RouteOf() {
 		case "local":
 			p.Local++
+			p.TokensLocal += e.tokens()
 		case "refused":
 			p.Refused++
 		case "cloud":
 			p.Cloud++
+			p.TokensCloud += e.tokens()
+			day := int64(math.Floor(e.Time.Sub(dayZero(q)).Seconds() / 86400))
+			days[e.User][day] += e.tokens()
+			p.TokensDay = max(p.TokensDay, days[e.User][day])
 			if leaked := e.leaked(); len(leaked) > 0 {
 				p.Exposed++
 				for _, k := range leaked {
@@ -99,6 +123,21 @@ func (ix *Index) ListPeople(q Query) ([]PersonSum, error) {
 	return out, nil
 }
 
+// dayZero — откуда считаются сутки отбора q.
+func dayZero(q Query) time.Time {
+	if q.From.IsZero() {
+		return time.Unix(0, 0)
+	}
+	return q.From
+}
+
+// estimatedSQL, uncountedSQL — то же, что Entry.Estimated и Entry.Uncounted, по тексту квитанций:
+// имя поля со своими кавычками бывает в нём только полем.
+const (
+	estimatedSQL = `response LIKE '%"estimated":true%'`
+	uncountedSQL = `answered AND status = 200 AND error = '' AND response NOT LIKE '%"usage":{%' AND response NOT LIKE '%"seen":{%'`
+)
+
 // uncheckedSQL — то же, что Entry.unchecked: "checked" в тексте квитанции бывает только именем
 // поля — в словах человека кавычки экранированы. Ответа ещё нет — response пуст, и условие не
 // выполнено.
@@ -110,10 +149,14 @@ func (p *PG) ListPeople(q Query) ([]PersonSum, error) {
 	if w := p.where(q, false); len(w) > 0 {
 		cond = " AND " + strings.Join(w, " AND ")
 	}
-	res, err := p.query(fmt.Sprintf(`SELECT user_name, count(*), count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> ''),
-	count(*) FILTER (WHERE refused <> '' OR error = 'refused'), count(*) FILTER (WHERE %[3]s), count(*) FILTER (WHERE %[4]s), count(*) FILTER (WHERE %[5]s)
+	res, err := p.query(fmt.Sprintf(`SELECT user_name, count(*), count(*) FILTER (WHERE %[6]s), count(*) FILTER (WHERE %[13]s),
+	count(*) FILTER (WHERE refused <> '' OR error = 'refused'), count(*) FILTER (WHERE %[3]s), count(*) FILTER (WHERE %[4]s), count(*) FILTER (WHERE %[5]s),
+	%[7]s, %[8]s, count(*) FILTER (WHERE %[9]s), count(*) FILTER (WHERE %[10]s)
 FROM %[1]s.requests WHERE true%[2]s GROUP BY user_name ORDER BY user_name COLLATE "C";
-SELECT user_name, k, count(DISTINCT req) FROM %[1]s.requests, unnest(string_to_array(exposed || ',' || exposed_after, ',')) AS k WHERE k <> '' AND %[3]s%[2]s GROUP BY user_name, k`, p.s, cond, exposedSQL, labelledSQL, uncheckedSQL))
+SELECT user_name, k, count(DISTINCT req) FROM %[1]s.requests, unnest(string_to_array(exposed || ',' || exposed_after, ',')) AS k WHERE k <> '' AND %[3]s%[2]s GROUP BY user_name, k;
+SELECT user_name, max(n) FROM (SELECT user_name, %[11]s AS n FROM %[1]s.requests WHERE %[6]s%[2]s GROUP BY user_name, floor(extract(epoch FROM asked_at - %[12]s) / 86400)) AS d GROUP BY user_name`,
+		p.s, cond, exposedSQL, labelledSQL, uncheckedSQL, cloudSQL, sqlTotal("CASE WHEN "+cloudSQL+" THEN "+sqlTokens+" END"), sqlTotal("CASE WHEN "+localSQL+" THEN "+sqlTokens+" END"),
+		estimatedSQL, uncountedSQL, sqlTotal(sqlTokens), ts(dayZero(q)), localSQL))
 	if err != nil {
 		return nil, dbError{err}
 	}
@@ -125,9 +168,14 @@ SELECT user_name, k, count(DISTINCT req) FROM %[1]s.requests, unnest(string_to_a
 		}
 		kinds[name][str(r[1])] = int(num(r[2]))
 	}
+	days := map[string]int64{}
+	for _, r := range res[2].Rows {
+		days[str(r[0])] = num(r[1])
+	}
 	out := make([]PersonSum, 0, len(res[0].Rows))
 	for _, r := range res[0].Rows {
-		s := PersonSum{User: str(r[0]), Requests: int(num(r[1])), Cloud: int(num(r[2])), Local: int(num(r[3])), Refused: int(num(r[4])), Exposed: int(num(r[5])), Labelled: int(num(r[6])), Unchecked: int(num(r[7]))}
+		s := PersonSum{User: str(r[0]), Requests: int(num(r[1])), Cloud: int(num(r[2])), Local: int(num(r[3])), Refused: int(num(r[4])), Exposed: int(num(r[5])), Labelled: int(num(r[6])), Unchecked: int(num(r[7])),
+			TokensCloud: num(r[8]), TokensLocal: num(r[9]), Estimated: int(num(r[10])), Uncounted: int(num(r[11])), TokensDay: days[str(r[0])]}
 		if s.Exposed > 0 {
 			s.Kinds = sortedFinds(kinds[s.User])
 		}
@@ -325,6 +373,19 @@ type TeamSum struct {
 	Refused  int    `json:"refused"`
 	Exposed  int    `json:"exposed"`
 	Labelled int    `json:"labelled"`
+	// TokensCloud, TokensLocal — сколько токенов прочли и написали для него модели облака и
+	// своя.
+	TokensCloud int64 `json:"tokens_cloud"`
+	TokensLocal int64 `json:"tokens_local"`
+}
+
+// TokenSum — токены всех, о ком отчёт: у моделей облака и у своей, у скольких ответов они
+// прикинуты шлюзом и у скольких неизвестны.
+type TokenSum struct {
+	Cloud     int64 `json:"cloud"`
+	Local     int64 `json:"local"`
+	Estimated int   `json:"estimated"`
+	Uncounted int   `json:"uncounted"`
 }
 
 // Report — отчёт за время [From, To).
@@ -343,6 +404,11 @@ type Report struct {
 	Teams    []TeamSum `json:"teams"`
 	// Unchecked — сколько запросов ушло в облако без проверки на личное.
 	Unchecked int `json:"unchecked"`
+	// Tokens — сколько токенов вышло; Spenders — у кого больше в облаке, а потом — у своей
+	// модели: платят за облако; SpendersMore — сколько людей сверх показанных.
+	Tokens       TokenSum    `json:"tokens"`
+	Spenders     []PersonSum `json:"spenders"`
+	SpendersMore int         `json:"spenders_more,omitempty"`
 	// Leaks — чьё личное ушло в облако как есть, чаще — раньше; LeaksMore — сколько людей сверх
 	// показанных.
 	Leaks     []PersonSum `json:"leaks"`
@@ -383,7 +449,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reportOf(v *viewer, q Query, dept string) (*Report, error) {
-	rep := &Report{From: q.From, To: q.To, All: v.all && dept == "", Departments: append([]string{}, v.depts...), Teams: []TeamSum{}, Leaks: []PersonSum{}, Settings: []Settings{}}
+	rep := &Report{From: q.From, To: q.To, All: v.all && dept == "", Departments: append([]string{}, v.depts...), Teams: []TeamSum{}, Spenders: []PersonSum{}, Leaks: []PersonSum{}, Settings: []Settings{}}
 	if dept != "" {
 		rep.Departments = []string{dept}
 	}
@@ -417,8 +483,17 @@ func (s *Server) reportOf(v *viewer, q Query, dept string) (*Report, error) {
 		t.Refused += p.Refused
 		t.Exposed += p.Exposed
 		t.Labelled += p.Labelled
+		t.TokensCloud += p.TokensCloud
+		t.TokensLocal += p.TokensLocal
+		rep.Tokens.Cloud += p.TokensCloud
+		rep.Tokens.Local += p.TokensLocal
+		rep.Tokens.Estimated += p.Estimated
+		rep.Tokens.Uncounted += p.Uncounted
 		if p.Exposed > 0 {
 			rep.Leaks = append(rep.Leaks, p)
+		}
+		if p.TokensCloud+p.TokensLocal > 0 {
+			rep.Spenders = append(rep.Spenders, p)
 		}
 	}
 	rep.People = len(people)
@@ -431,6 +506,12 @@ func (s *Server) reportOf(v *viewer, q Query, dept string) (*Report, error) {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+	slices.SortStableFunc(rep.Spenders, func(a, b PersonSum) int {
+		return cmp.Or(cmp.Compare(b.TokensCloud, a.TokensCloud), cmp.Compare(b.TokensLocal, a.TokensLocal))
+	})
+	if n := len(rep.Spenders) - maxReportSpenders; n > 0 {
+		rep.Spenders, rep.SpendersMore = rep.Spenders[:maxReportSpenders], n
+	}
 	slices.SortStableFunc(rep.Leaks, func(a, b PersonSum) int { return b.Exposed - a.Exposed })
 	if n := len(rep.Leaks) - maxReportLeaks; n > 0 {
 		rep.Leaks, rep.LeaksMore = rep.Leaks[:maxReportLeaks], n

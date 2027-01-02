@@ -749,7 +749,8 @@ func TestJSONAnswerAndTokenCount(t *testing.T) {
 	if q := recs[2].Request; q.Path != "/v1/messages/count_tokens" {
 		t.Errorf("token count request: %+v", q)
 	}
-	if a := recs[3].Response; a.Usage == nil || a.Usage.In != 42 || !a.Complete || a.Answer != "" {
+	// Число токенов в ответе — не расход: считает модель даром.
+	if a := recs[3].Response; a.Usage == nil || *a.Usage != (usageOut{}) || !a.Complete || a.Answer != "" {
 		t.Errorf("token count response: %+v %+v", a, a.Usage)
 	}
 }
@@ -1070,7 +1071,7 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			Encoding: strings.Repeat("e", 128), Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
 		responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 64),
 			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), ToolCalls: worstCalls(), Stop: strings.Repeat("s", 64),
-			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
+			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50, true, 1 << 50}, Spent: &SpentNote{Route: "/" + strings.Repeat("r", 64), Tokens: 1 << 60}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
 		worstTurn(worst),
 	} {
 		raw, err := json.Marshal(body)

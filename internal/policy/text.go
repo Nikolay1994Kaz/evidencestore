@@ -66,7 +66,7 @@ func (r *Rules) RulesText() []string {
 }
 
 // RuleText — правило строкой: у шлюза — «rule 1: group pilots -> /cloud, 50
-// requests a day each, private -> the local model»; у базы — «rule 3: group
+// requests a day each, 200000 tokens a day each, private -> the local model»; у базы — «rule 3: group
 // devs -> write: 5 rows an action, 20 rows in 30m, 3 actions a minute,
 // reads of up to 200 rows».
 func RuleText(x Numbered, kind Kind) string {
@@ -87,6 +87,9 @@ func RuleText(x Numbered, kind Kind) string {
 	line := fmt.Sprintf("rule %d: %s -> %s", x.N, who, route)
 	if x.PerDay > 0 {
 		line += ", " + num(x.PerDay, "request") + " a day each"
+	}
+	if x.TokensPerDay > 0 {
+		line += fmt.Sprintf(", %d tokens a day each", x.TokensPerDay)
 	}
 	switch x.Private {
 	case PrivateLocal:

@@ -164,7 +164,7 @@ In this trial the sender's name is what the client says of itself in `x-es-user`
 | Change a setting, add a route, check the settings file | [Settings of the gateway](gateway-settings.md) |
 | **People** | |
 | Add an employee, renew a token, close the access of somebody who leaves | [People and tokens](people-and-tokens.md) |
-| Say who may use which route, and how many requests a day | [Rules](rules.md) |
+| Say who may use which route, and how many requests or tokens a day | [Rules](rules.md) |
 | Set up an employee's machine for Claude Code and Codex | [Employees' machines](employees-machines.md) |
 | Set up all machines of a Windows domain | [Group policy](group-policy.md) |
 | Give everyone a chat in the browser | [The company's chat](chat.md) |
@@ -220,7 +220,7 @@ Each person has a token, and the users file says whose it is. The token names th
 
 ### Rules
 
-A rules file narrows what the users file allows: which routes a person, a department or a group may use, and how many requests a day. The first rule that fits decides, and the gateway refuses a request that no rule lets through. Without a rules file, everyone on the list with this gateway in their `access` may use every route. Full page: [Rules](rules.md).
+A rules file narrows what the users file allows: which routes a person, a department or a group may use, and how many requests or tokens a day. The first rule that fits decides, and the gateway refuses a request that no rule lets through. Without a rules file, everyone on the list with this gateway in their `access` may use every route. Full page: [Rules](rules.md).
 
 ### One file for the gateway and the databases
 

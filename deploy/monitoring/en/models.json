@@ -2417,6 +2417,18 @@
      {
       "matcher": {
        "id": "byName",
+       "options": "tokens"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "the tokens of the day are used up"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
        "options": "rule"
       },
       "properties": [

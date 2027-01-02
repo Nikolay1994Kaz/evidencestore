@@ -353,14 +353,17 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 	return p
 }
 
-// limited — текст не длиннее max байт; лишнее отбрасывается, cut это помнит.
+// limited — текст не длиннее max байт; лишнее отбрасывается, cut это помнит, all — сколько
+// байт пришло всего.
 type limited struct {
 	b   []byte
 	max int
 	cut bool
+	all int64
 }
 
 func (l *limited) add(s string) {
+	l.all += int64(len(s))
 	room := l.max - len(l.b)
 	if len(s) > room {
 		l.cut = true

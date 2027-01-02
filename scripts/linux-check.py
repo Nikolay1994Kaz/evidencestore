@@ -670,7 +670,7 @@ talks = glob.glob(VAR + "/esgate/keys/*.talks")
 check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-local-check" and len(talks) == 1 and mode(talks[0]) == "esgate:esgate 0600" and "kept-over" not in read(talks[0]),
       "a conversation with the company's word is with the local model, and the gateway has written that down without its name")
 code, text = run(install, "--local-requests", "1")
-check(code == 0 and json.loads(read(GATE))["max_local_requests"] == 1 and "the office's own model gets 1 request at once; 4 more wait up to 60 seconds for their turn: private ones first" in text and
+check(code == 0 and json.loads(read(GATE))["max_local_requests"] == 1 and "the office's own model gets 1 request at once; those who get a turn within 60 seconds wait for it: private ones first" in text and
       "It gets one request at a time, and the others wait for their turn, what is private first" in text, "--local-requests on an installed server: the check of the settings names the queue, and the last lines say it")
 check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200, "the gateway answers")
 code, _ = ask("а когда он кончается", extra=talk)
@@ -1333,9 +1333,9 @@ else:
     check(names and answers[0] == CHAT and set(answers) == names and len(answers) == len(names) and "\nENABLE_ARTIFACTS=False\nENABLE_TETHER=False\n" in env_text,
           "the chat answers to its own page alone, by each of the %d names of the certificate; it keeps no pages that a model writes, and nobody adds a model of their own" % len(names))
     kept = [f for f in glob.glob(VAR + "/chat/cache/embedding/**", recursive=True) if os.path.isfile(f)]  # у настоящей — веса, у заглушки — слово
-    check("\nOFFLINE_MODE=True\n" in env_text and "\nRAG_FULL_TEXT_THRESHOLD=8000\nRAG_TOP_K=5\nENABLE_RETRIEVAL_QUERY_GENERATION=False\n" in env_text and "RAG_EMBEDDING_ENGINE" not in env_text and
+    check("\nOFFLINE_MODE=True\n" in env_text and "\nRAG_FULL_TEXT_THRESHOLD=8000\nRAG_TOP_K=5\nENABLE_RETRIEVAL_QUERY_GENERATION=False\nDATABASE_SQLITE_PRAGMA_BUSY_TIMEOUT=60000\n" in env_text and "RAG_EMBEDDING_ENGINE" not in env_text and
           ([read(f).strip() for f in kept] == ["stub"] if image == "es-check-chat:1" else any(os.path.getsize(f) > 10 << 20 for f in kept)),
-          "the chat goes nowhere for its models: the image's model that reads documents is in its data folder (P-913); a question with a document fits a small window (P-920) and costs one request (P-923)")
+          "the chat goes nowhere for its models: the image's model that reads documents is in its data folder (P-913); a question with a document fits a small window (P-920) and costs one request (P-923); people who come at once wait for the chat's database, and are not refused (P-1208)")
     g = json.loads(read(GATE))
     check(g["routes"][:-1] == json.loads(gate_text)["routes"] and g["routes"][-1] == {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "local": True} and
           g["policy"] == RULES and g["chat_language"] == "ru" and g["chat_contact"] == "ИТ, вн. 204" and mode(GATE) == "root:esgate 0640",
@@ -1640,13 +1640,16 @@ else:
           "a chat installed before this setting existed keeps it off, and the last lines name the parameter")
     code, text = run(chat, "--local-when-down")
     check(code == 0 and cloud_when_down() == "local", "--local-when-down turns it on")
-    code, text = run(chat, "--local-requests", "2")
+    # Там же — предел токенов облака в правиле (п. 173).
+    tokens = lambda: json.loads(read(RULES))["rules"][0].get("tokens", "")
+    code, text = run(chat, "--local-requests", "2", "--cloud-tokens", "300000")
     check(code == 0 and json.loads(read(GATE)).get("max_local_requests") == 2 and "which gets 2 requests at once, and the others wait for their turn" in text,
           "--local-requests of the chat's installer: the gateway has the limit, and the last lines say it")
+    check(tokens() == "300000/day" and "questions and 300000 tokens a day each" in text, "--cloud-tokens: the rule of the cloud has a limit in tokens beside the questions, and the last lines say it")
     code, text = run(chat)
-    check(code == 0 and json.loads(read(GATE)).get("max_local_requests") == 2, "the next run of it keeps the limit")
-    code, text = run(chat, "--local-requests", "0")
-    check(code == 0 and "max_local_requests" not in json.loads(read(GATE)) and "which gets" not in text, "0 takes it off here too")
+    check(code == 0 and json.loads(read(GATE)).get("max_local_requests") == 2 and tokens() == "300000/day", "the next run of it keeps both limits")
+    code, text = run(chat, "--local-requests", "0", "--cloud-tokens", "0")
+    check(code == 0 and "max_local_requests" not in json.loads(read(GATE)) and "which gets" not in text and tokens() == "", "0 takes them off here too")
 
     # Какие модели своей чат показывает и с какой начинается новый разговор
     # (P-825, P-826): без --model — весь список своей модели, служебные тоже.
@@ -1705,7 +1708,7 @@ else:
     code, text = run(chat, "--builtin-tools", "--signup")
     env_text = read(ETC + "/chat/open-webui.env")
     admin, sidorova = signin("admin@office.example", password), signin("sidorova@office.example", "Check-sidorova-1")
-    check(code == 0 and "DEFAULT_MODEL_METADATA" not in env_text and "Open WebUI offers the models its own tools" in text and
+    check(code == 0 and '\nDEFAULT_MODEL_METADATA={"capabilities":{"usage":true}}\n' in env_text and "Open WebUI offers the models its own tools" in text and
           (browser_tools(sidorova, "office-model", "вопрос из браузера с инструментами") or 0) > 0, "--builtin-tools: the chat describes its own tools to the model")
     check("\nENABLE_SIGNUP=True\n" in env_text and "approve only those who told you themselves that they registered" in text and
           "neither of @office.example nor on the users file" in text and "Settings > Users, press the role of the new one" in text,

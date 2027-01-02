@@ -149,6 +149,7 @@ func TestInstallChatCloudRule(t *testing.T) {
 		{"on every route", `{"service": "llm", "who": "cloud", "route": "*", "limit": "5/day"}`, 0},
 		{"another limit", `{"service": "llm", "who": "cloud", "route": "/cloud", "limit": "50/day"}`, 3},
 		{"no limit", `{"service": "llm", "who": "cloud", "route": "/cloud"}`, 3},
+		{"a limit in tokens that nobody asked for", `{"service": "llm", "who": "cloud", "route": "/cloud", "limit": "5/day", "tokens": "9000/day"}`, 3},
 		{"another group", `{"service": "llm", "who": "sales", "route": "/cloud", "limit": "5/day"}`, 3},
 		{"everybody", `{"service": "llm", "who": "*", "route": "/cloud", "limit": "5/day"}`, 3},
 		{"the second of two", `{"service": "llm", "who": "sales", "route": "/cloud", "limit": "9/day"}, {"service": "llm", "who": "cloud", "route": "/cloud", "limit": "5/day"}`, 0},
@@ -171,6 +172,8 @@ func TestInstallChatCloudRule(t *testing.T) {
 	}{
 		{nil, "@gate.json", ""},
 		{[]string{"cloud_limit=7"}, "@gate.json", "--cloud-limit"},
+		{[]string{"cloud_tokens=9000"}, "@gate.json", "--cloud-tokens"},
+		{[]string{"cloud_tokens=0"}, "@gate.json", ""},
 		{[]string{"cloud_group=Directors", "cloud_limit=2"}, "@gate.json", "--cloud-group and --cloud-limit"},
 		{[]string{"cloud_group=Directors"}, "@new.json", ""},
 		{[]string{"cloud=https://proxy.office.example/v1"}, "@gate.json", ""},

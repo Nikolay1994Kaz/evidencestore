@@ -79,6 +79,29 @@ func TestConfigPoolerActions(t *testing.T) {
 	}
 }
 
+// max_connections (п. 172): по умолчанию 20, у агента их до двух. Через пулер, в stdio и
+// у других систем его нет.
+func TestConfigMaxConnections(t *testing.T) {
+	network := `"listen": "127.0.0.1:0", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`
+	for extra, want := range map[string]int{``: 10, `, "max_connections": 2`: 1, `, "max_connections": 51`: 25, `, "pooler": true`: 0} {
+		c, err := loadConfig(write(t, `{`+common+`, `+network+extra+`}`))
+		if err != nil {
+			t.Errorf("%s: %v", extra, err)
+		} else if got := c.door(nil, nil, nil).MaxOpen; got != want {
+			t.Errorf("%s: connections of %d agents at once, want %d", extra, got, want)
+		}
+	}
+	for extra, want := range map[string]string{
+		network + `, "max_connections": 1`:                  "2 or more",
+		network + `, "pooler": true, "max_connections": 30`: "for a direct connection",
+		`"agent": "a", "max_connections": 30`:               "network mode",
+	} {
+		if _, err := loadConfig(write(t, `{`+common+`, `+extra+`}`)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", extra, err)
+		}
+	}
+}
+
 // Журнал — в файл log, путь от файла настроек; у службы Windows без log —
 // esmcp.log рядом с настройками, иначе — stderr.
 func TestConfigLog(t *testing.T) {

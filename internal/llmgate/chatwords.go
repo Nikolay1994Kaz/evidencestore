@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -30,6 +31,8 @@ type chatWords struct {
 	// модели (limitLocal). %d — предел, %s — слово «вопрос» в числе.
 	limitCloudLocal, limitCloud, limitLocal string
 	question                                func(n int) string
+	// То же о токенах (tokens.go): %s — предел.
+	tokensCloudLocal, tokensCloud, tokensLocal string
 	// noRule — нет правила: модель человеку не открыта.
 	noRule string
 	// account — служба назвала человека, а его не пускают: почты нет в
@@ -69,22 +72,25 @@ var chatLanguages = map[string]*chatWords{
 			}
 			return "questions"
 		},
-		noRule:      "This model is not open to you. Choose another model or ask your administrator%s.",
-		account:     "Your chat account has no access to the AI. Ask your administrator%s.",
-		service:     "The chat cannot reach the AI right now. Tell your administrator%s.",
-		noteFound:   "— Answered by our own model: the conversation has what is not sent to the cloud (%s). To ask the cloud, start a new conversation without it.",
-		noteSticky:  "— Answered by our own model: earlier in this conversation there was what is not sent to the cloud. To ask the cloud, start a new conversation.",
-		noteDown:    "— Answered by our own model: the cloud does not answer right now. Your next questions go to the cloud again as soon as it does.",
-		noteLabels:  "— What is private (%s) did not go to the cloud: labels stood for it there, and the values were put into the answer here.",
-		withheld:    "The question was not sent: the conversation has what does not go to the cloud (%s). Start a new conversation without it. If this is a mistake, tell your administrator%s.",
-		agentShut:   "This assistant works with systems that are not open to you: %s. Choose another model or ask your administrator%s.",
-		agentDown:   "The assistant cannot reach its systems right now (%s), and it must not answer for them from memory. Try again in a few minutes. If that does not help, tell your administrator%s.",
-		noteShut:    "— Without %s: not open to you, so nothing in this answer comes from there.",
-		noteGone:    "— Without %s: no connection right now, so nothing in this answer comes from there.",
-		busy:        "Our own model is busy right now. Ask again in a minute.",
-		busyPrivate: "Only our own model may answer this: the conversation has what is not sent to the cloud. It is busy right now. Ask again in a minute.",
-		busyDown:    "The cloud does not answer right now, and our own model is busy. Ask again in a minute.",
-		stopping:    "The AI is being restarted. Ask again in a minute.",
+		tokensCloudLocal: "The cloud's limit for today is used up: %s tokens a day. Tokens are all the text it reads and writes for you, and a long conversation is read anew with every question. Ask our own model: this limit is not for it. The cloud opens again tomorrow.",
+		tokensCloud:      "The cloud's limit for today is used up: %s tokens a day. Tokens are all the text it reads and writes for you, and a long conversation is read anew with every question. It opens again tomorrow.",
+		tokensLocal:      "This model's limit for today is used up: %s tokens a day. Tokens are all the text it reads and writes for you, and a long conversation is read anew with every question. It opens again tomorrow.",
+		noRule:           "This model is not open to you. Choose another model or ask your administrator%s.",
+		account:          "Your chat account has no access to the AI. Ask your administrator%s.",
+		service:          "The chat cannot reach the AI right now. Tell your administrator%s.",
+		noteFound:        "— Answered by our own model: the conversation has what is not sent to the cloud (%s). To ask the cloud, start a new conversation without it.",
+		noteSticky:       "— Answered by our own model: earlier in this conversation there was what is not sent to the cloud. To ask the cloud, start a new conversation.",
+		noteDown:         "— Answered by our own model: the cloud does not answer right now. Your next questions go to the cloud again as soon as it does.",
+		noteLabels:       "— What is private (%s) did not go to the cloud: labels stood for it there, and the values were put into the answer here.",
+		withheld:         "The question was not sent: the conversation has what does not go to the cloud (%s). Start a new conversation without it. If this is a mistake, tell your administrator%s.",
+		agentShut:        "This assistant works with systems that are not open to you: %s. Choose another model or ask your administrator%s.",
+		agentDown:        "The assistant cannot reach its systems right now (%s), and it must not answer for them from memory. Try again in a few minutes. If that does not help, tell your administrator%s.",
+		noteShut:         "— Without %s: not open to you, so nothing in this answer comes from there.",
+		noteGone:         "— Without %s: no connection right now, so nothing in this answer comes from there.",
+		busy:             "Our own model is busy right now. Ask again in a minute.",
+		busyPrivate:      "Only our own model may answer this: the conversation has what is not sent to the cloud. It is busy right now. Ask again in a minute.",
+		busyDown:         "The cloud does not answer right now, and our own model is busy. Ask again in a minute.",
+		stopping:         "The AI is being restarted. Ask again in a minute.",
 		kinds: map[string]string{
 			FindSecret: "a password or key", FindIIN: "an IIN", FindCard: "a card number", FindIBAN: "an account number",
 			FindPhone: "a phone number", FindDoc: "a passport number", FindEmail: "an email address",
@@ -94,26 +100,29 @@ var chatLanguages = map[string]*chatWords{
 		},
 	},
 	"ru": {
-		limitCloudLocal: "Лимит облака на сегодня исчерпан: %d %s в сутки. Задайте вопрос нашей модели — для неё этого лимита нет. Облако снова откроется завтра.",
-		limitCloud:      "Лимит облака на сегодня исчерпан: %d %s в сутки. Облако снова откроется завтра.",
-		limitLocal:      "Лимит этой модели на сегодня исчерпан: %d %s в сутки. Она снова откроется завтра.",
-		question:        func(n int) string { return plural(n, "вопрос", "вопроса", "вопросов") },
-		noRule:          "Эта модель вам недоступна. Выберите другую модель или обратитесь к администратору%s.",
-		account:         "Для вашей учётной записи чата доступ к ИИ не открыт. Обратитесь к администратору%s.",
-		service:         "Чат сейчас не может обратиться к ИИ. Сообщите администратору%s.",
-		noteFound:       "— Ответила наша модель: в разговоре есть то, что не отправляется в облако (%s). Чтобы спросить облако, начните новый разговор без этих данных.",
-		noteSticky:      "— Ответила наша модель: раньше в этом разговоре было то, что не отправляется в облако. Чтобы спросить облако, начните новый разговор.",
-		noteDown:        "— Ответила наша модель: облако сейчас не отвечает. Как только оно ответит, следующие вопросы снова пойдут туда.",
-		noteLabels:      "— Личное (%s) в облако не ушло: там вместо него стояли метки, а значения подставлены в ответ уже здесь.",
-		withheld:        "Вопрос не отправлен: в разговоре есть то, что не уходит в облако (%s). Начните новый разговор без этого. Если это ошибка, сообщите администратору%s.",
-		agentShut:       "Этот помощник работает с системами, которые вам не открыты: %s. Выберите другую модель или обратитесь к администратору%s.",
-		agentDown:       "Помощник сейчас не может подключиться к своим системам (%s), а отвечать за них по памяти он не должен. Попробуйте через несколько минут. Не поможет — сообщите администратору%s.",
-		noteShut:        "— Без %s: вам это не открыто, и данных оттуда в ответе нет.",
-		noteGone:        "— Без %s: связи сейчас нет, и данных оттуда в ответе нет.",
-		busy:            "Наша модель сейчас занята. Задайте вопрос ещё раз через минуту.",
-		busyPrivate:     "На это может ответить только наша модель: в разговоре есть то, что не отправляется в облако. Сейчас она занята. Задайте вопрос ещё раз через минуту.",
-		busyDown:        "Облако сейчас не отвечает, а наша модель занята. Задайте вопрос ещё раз через минуту.",
-		stopping:        "ИИ сейчас перезапускается. Задайте вопрос ещё раз через минуту.",
+		limitCloudLocal:  "Лимит облака на сегодня исчерпан: %d %s в сутки. Задайте вопрос нашей модели — для неё этого лимита нет. Облако снова откроется завтра.",
+		limitCloud:       "Лимит облака на сегодня исчерпан: %d %s в сутки. Облако снова откроется завтра.",
+		limitLocal:       "Лимит этой модели на сегодня исчерпан: %d %s в сутки. Она снова откроется завтра.",
+		question:         func(n int) string { return plural(n, "вопрос", "вопроса", "вопросов") },
+		tokensCloudLocal: "Лимит облака на сегодня исчерпан: %s токенов в сутки. Токены — весь текст, который оно читает и пишет для вас, а длинный разговор читается заново с каждым вопросом. Задайте вопрос нашей модели — для неё этого лимита нет. Облако снова откроется завтра.",
+		tokensCloud:      "Лимит облака на сегодня исчерпан: %s токенов в сутки. Токены — весь текст, который оно читает и пишет для вас, а длинный разговор читается заново с каждым вопросом. Облако снова откроется завтра.",
+		tokensLocal:      "Лимит этой модели на сегодня исчерпан: %s токенов в сутки. Токены — весь текст, который она читает и пишет для вас, а длинный разговор читается заново с каждым вопросом. Она снова откроется завтра.",
+		noRule:           "Эта модель вам недоступна. Выберите другую модель или обратитесь к администратору%s.",
+		account:          "Для вашей учётной записи чата доступ к ИИ не открыт. Обратитесь к администратору%s.",
+		service:          "Чат сейчас не может обратиться к ИИ. Сообщите администратору%s.",
+		noteFound:        "— Ответила наша модель: в разговоре есть то, что не отправляется в облако (%s). Чтобы спросить облако, начните новый разговор без этих данных.",
+		noteSticky:       "— Ответила наша модель: раньше в этом разговоре было то, что не отправляется в облако. Чтобы спросить облако, начните новый разговор.",
+		noteDown:         "— Ответила наша модель: облако сейчас не отвечает. Как только оно ответит, следующие вопросы снова пойдут туда.",
+		noteLabels:       "— Личное (%s) в облако не ушло: там вместо него стояли метки, а значения подставлены в ответ уже здесь.",
+		withheld:         "Вопрос не отправлен: в разговоре есть то, что не уходит в облако (%s). Начните новый разговор без этого. Если это ошибка, сообщите администратору%s.",
+		agentShut:        "Этот помощник работает с системами, которые вам не открыты: %s. Выберите другую модель или обратитесь к администратору%s.",
+		agentDown:        "Помощник сейчас не может подключиться к своим системам (%s), а отвечать за них по памяти он не должен. Попробуйте через несколько минут. Не поможет — сообщите администратору%s.",
+		noteShut:         "— Без %s: вам это не открыто, и данных оттуда в ответе нет.",
+		noteGone:         "— Без %s: связи сейчас нет, и данных оттуда в ответе нет.",
+		busy:             "Наша модель сейчас занята. Задайте вопрос ещё раз через минуту.",
+		busyPrivate:      "На это может ответить только наша модель: в разговоре есть то, что не отправляется в облако. Сейчас она занята. Задайте вопрос ещё раз через минуту.",
+		busyDown:         "Облако сейчас не отвечает, а наша модель занята. Задайте вопрос ещё раз через минуту.",
+		stopping:         "ИИ сейчас перезапускается. Задайте вопрос ещё раз через минуту.",
 		kinds: map[string]string{
 			FindSecret: "пароль или ключ", FindIIN: "ИИН", FindCard: "номер карты", FindIBAN: "номер счёта",
 			FindPhone: "номер телефона", FindDoc: "номер паспорта", FindEmail: "адрес почты",
@@ -177,16 +186,30 @@ func (g *Gateway) chatRefusalByRules(who person, t *target, note *PolicyNote) st
 	if w == nil || who.via == "" {
 		return ""
 	}
-	if note.Refused != refusedLimit { // refusedNoTools говорит agentRefusal
+	local, both, cloud, args := w.limitLocal, w.limitCloudLocal, w.limitCloud, []any{note.Limit, w.question(note.Limit)}
+	switch note.Refused {
+	case refusedLimit:
+	case refusedTokens:
+		local, both, cloud, args = w.tokensLocal, w.tokensCloudLocal, w.tokensCloud, []any{grouped(note.TokensLimit)}
+	default: // refusedNoTools говорит agentRefusal
 		return fmt.Sprintf(w.noRule, g.contactOf())
 	}
 	switch {
 	case t.route.Local:
-		return fmt.Sprintf(w.limitLocal, note.Limit, w.question(note.Limit))
+		return fmt.Sprintf(local, args...)
 	case g.localOpen(who):
-		return fmt.Sprintf(w.limitCloudLocal, note.Limit, w.question(note.Limit))
+		return fmt.Sprintf(both, args...)
 	}
-	return fmt.Sprintf(w.limitCloud, note.Limit, w.question(note.Limit))
+	return fmt.Sprintf(cloud, args...)
+}
+
+// grouped — число по три цифры, через неразрывный пробел: 200 000.
+func grouped(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "\u00a0" + s[i:]
+	}
+	return s
 }
 
 // localOpen — человеку правила открывают маршрут к своей модели (local): на

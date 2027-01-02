@@ -5,6 +5,7 @@ package view
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -40,9 +41,9 @@ func TestReportCountsPeople(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []PersonSum{
-			{User: "ivanov", Requests: 7, Cloud: 6, Local: 1, Exposed: 3, Kinds: []Find{{"iin", 3}, {"phone", 1}}},
+			{User: "ivanov", Requests: 7, Cloud: 6, Local: 1, Exposed: 3, Uncounted: 3, Kinds: []Find{{"iin", 3}, {"phone", 1}}},
 			{User: "petrova", Requests: 3, Cloud: 2, Refused: 1, Exposed: 2, Kinds: []Find{{"card", 1}, {"phone", 1}}},
-			{User: "sidorov", Requests: 1, Cloud: 1, Unchecked: 1}, // шлюз newGate о проверке не пишет
+			{User: "sidorov", Requests: 1, Cloud: 1, Unchecked: 1, TokensCloud: 15, TokensDay: 15}, // шлюз newGate о проверке не пишет
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("December:\n%+v\nwant\n%+v", got, want)
@@ -251,7 +252,7 @@ func TestReportForWhom(t *testing.T) {
 	if code := ask("tok-director", monthQuery, &r); code != http.StatusOK {
 		t.Fatalf("the director: %d", code)
 	}
-	teams := []TeamSum{{Name: "", People: 1, Requests: 1, Cloud: 1}, {Name: "Продажи", People: 1, Requests: 1, Cloud: 1}, {Name: "Склад", People: 1, Requests: 1, Cloud: 1}}
+	teams := []TeamSum{{Name: "", People: 1, Requests: 1, Cloud: 1, TokensCloud: 15}, {Name: "Продажи", People: 1, Requests: 1, Cloud: 1, TokensCloud: 15}, {Name: "Склад", People: 1, Requests: 1, Cloud: 1, TokensCloud: 15}}
 	if !r.All || r.Requests != 3 || r.People != 3 || r.Routes.Cloud != 3 || r.Unchecked != 3 || !reflect.DeepEqual(r.Teams, teams) || r.Actions == nil || len(r.Actions.Systems) != 2 || r.Since.IsZero() {
 		t.Errorf("the director: %+v", r)
 	}
@@ -291,6 +292,102 @@ func TestReportForWhom(t *testing.T) {
 	}
 	if n != 4 { // повтор того же отбора за десять минут — одна строка
 		t.Errorf("%d reports in the log of views", n)
+	}
+}
+
+// ⭐ Токены (п. 173): облако и своя модель — отдельно; взятое из кэша — в счёте один раз, как бы его ни
+// звала модель; самые большие сутки — от полуночи смотрящего. Прикидка и неизвестное названы, отказ,
+// вопрос мимо шлюза и слова человека о токенах ими не становятся.
+func TestReportCountsTokens(t *testing.T) {
+	g := newGate(t)
+	ask := func(at time.Time, user string, req, resp map[string]any) {
+		g.n++
+		g.at = at
+		a, b := map[string]any{"req": fmt.Sprintf("tok%04d", g.n), "route": "/a", "api": "openai", "upstream": "api.example", "prompt": "вопрос", "checked": true},
+			map[string]any{"req": fmt.Sprintf("tok%04d", g.n), "status": 200, "answer": "ответ", "complete": true}
+		maps.Copy(a, req)
+		maps.Copy(b, resp)
+		g.write(user, stepRequest, a)
+		if resp != nil {
+			g.write(user, stepResponse, b)
+		}
+	}
+	used := func(in, out int, more ...any) map[string]any {
+		u := map[string]any{"in": in, "out": out}
+		for i := 0; i < len(more); i += 2 {
+			u[more[i].(string)] = more[i+1]
+		}
+		return map[string]any{"usage": u}
+	}
+	none, own := map[string]any{}, map[string]any{"local": true}
+	late := time.Date(2026, 12, 3, 18, 59, 50, 0, time.UTC) // в Алматы — без десяти секунд полночь
+	ask(late, "ivanov", none, used(1000, 100, "cache_read", 600))
+	ask(late.Add(20*time.Second), "ivanov", none, used(2000, 0))
+	ask(december(4), "ivanov", map[string]any{"api": "anthropic"}, used(10, 20, "cache_read", 3000, "cache_write", 70))
+	ask(december(4), "ivanov", own, used(500, 50))
+	ask(december(4), "ivanov", map[string]any{"local": true, "policy": map[string]any{"version": "v", "rule": 1, "tokens": 9, "tokens_limit": 9, "refused": "tokens"}}, map[string]any{"status": 0, "error": "refused"})
+	ask(december(5), "petrova", none, used(15, 12, "estimated", true))
+	ask(december(5), "petrova", map[string]any{"prompt": `"usage":{`}, map[string]any{"answer": `вот: {"usage":{"in":1},"estimated":true,"seen":{}}`})
+	ask(december(5), "petrova", none, used(0, 0)) // сколько в тексте токенов — считают даром
+	ask(december(5), "petrova", none, nil)
+	ask(december(5), "petrova", none, map[string]any{"status": 429, "error": "rate_limit_error"})
+	ask(december(5), "petrova", none, map[string]any{"error": "overloaded_error"})
+	seen := map[string]any{"by": "telemetry", "client": "codex"}
+	ask(december(5), "petrova", map[string]any{"seen": seen}, map[string]any{"seen": seen})
+	both(t, g, func(t *testing.T, src Source) {
+		for name, c := range map[string]struct {
+			q   Query
+			day int64
+		}{
+			"in Greenwich": {month, 3100},
+			"in Almaty":    {Query{From: month.From.Add(-5 * time.Hour), To: month.To.Add(-5 * time.Hour)}, 5100},
+			"ever":         {Query{}, 3100},
+		} {
+			got, err := src.ListPeople(c.q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []PersonSum{
+				{User: "ivanov", Requests: 5, Cloud: 3, Local: 1, Refused: 1, TokensCloud: 6200, TokensLocal: 550, TokensDay: c.day},
+				{User: "petrova", Requests: 7, Cloud: 7, TokensCloud: 27, TokensDay: 27, Estimated: 1, Uncounted: 1},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s:\n%+v\nwant\n%+v", name, got, want)
+			}
+		}
+		// Отказ на маршруте к своей модели — отказ, а не её ответ (P-1210).
+		r, err := src.ListRoutes(Query{User: "ivanov"})
+		if err != nil || r.Cloud != 3 || r.Local != 1 || r.Refused != 1 || !reflect.DeepEqual(r.Why, []Find{{"route", 1}}) {
+			t.Errorf("the routes: %+v, %v", r, err)
+		}
+		if list, err := src.ListRequests(Query{User: "ivanov", Route: "local"}); err != nil || len(list) != 1 || list[0].TokensIn != 500 {
+			t.Errorf("the own model's: %+v, %v", list, err)
+		}
+	})
+}
+
+// Кто сколько израсходовал: больше в облаке — раньше, потом — у своей модели, не больше десяти имён; отделы и весь офис сходятся с
+// людьми.
+func TestReportNamesSpenders(t *testing.T) {
+	g := newGate(t)
+	g.at = december(5)
+	total := int64(0)
+	for i := range maxReportSpenders + 3 {
+		req := fmt.Sprintf("spent%04d", i)
+		g.write(fmt.Sprintf("person%02d", i), stepRequest, map[string]any{"req": req, "route": "/a", "api": "openai", "upstream": "api.example", "prompt": "вопрос", "local": i%4 == 3})
+		body := map[string]any{"req": req, "status": 200, "answer": "ответ", "complete": true}
+		if i > 0 { // первый не потратил ничего, и его ответ не сосчитан
+			body["usage"], total = map[string]any{"in": 100 * i, "out": 1}, total+int64(100*i+1)
+		}
+		g.write(fmt.Sprintf("person%02d", i), stepResponse, body)
+	}
+	var r Report
+	if code := serve(t, g)("/api/report?"+monthQuery, &r); code != http.StatusOK || len(r.Spenders) != maxReportSpenders || r.SpendersMore != 2 || r.Spenders[0].User != "person12" || r.Spenders[0].TokensCloud != 1201 ||
+		r.Spenders[1].User != "person10" || r.Spenders[8].User != "person01" || r.Spenders[9].User != "person11" || r.Spenders[9].TokensLocal != 1101 {
+		t.Errorf("%d %+v", code, r)
+	}
+	if r.Tokens.Cloud+r.Tokens.Local != total || r.Tokens.Local != 301+701+1101 || r.Tokens.Uncounted != 1 || r.Tokens.Estimated != 0 || len(r.Teams) != 1 || r.Teams[0].TokensCloud != r.Tokens.Cloud || r.Teams[0].TokensLocal != r.Tokens.Local {
+		t.Errorf("%+v, %+v, want %d in all", r.Tokens, r.Teams, total)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -296,8 +297,10 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.First, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.First, b.Complete
 	e.AnswerUnparsed, e.AnswerBytes, e.AnswerNote, e.Restored = b.Unparsed, b.Bytes, b.Note, b.Restored
 	e.TokensIn, e.TokensOut, e.TokensCache, e.CostMicros = 0, 0, 0, 0
+	e.Estimated, e.Uncounted = false, b.Usage == nil && b.Status == http.StatusOK && b.Error == "" && b.Seen == nil
 	if b.Usage != nil {
 		e.TokensIn, e.TokensOut, e.TokensCache, e.CostMicros = b.Usage.In, b.Usage.Out, b.Usage.CacheRead+b.Usage.CacheWrite, b.Usage.Cost
+		e.Estimated = b.Usage.Estimated
 	}
 	e.SeenFound, e.Calls, e.SeenModel, e.Approval, e.Sandbox, e.ToolsMore = nil, 0, "", "", "", 0
 	if s := b.Seen; s != nil {

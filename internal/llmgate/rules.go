@@ -44,15 +44,20 @@ type PolicyNote struct {
 	// инструментов, и это шаг прежнего вопроса (chatagent.go); каким по счёту в сутки.
 	// Count при нём нет.
 	Uncounted int `json:"uncounted,omitempty"`
+	// Tokens — сколько токенов этот человек потратил за сутки по маршруту до этого запроса,
+	// TokensLimit — предел правила на них, когда он есть (tokens.go).
+	Tokens      int64 `json:"tokens,omitempty"`
+	TokensLimit int64 `json:"tokens_limit,omitempty"`
 	// Refused — почему запрос не передан: no-rule — ни одно правило не
-	// пустило, limit — предел в сутки исчерпан, no-tools — помощник чата остался
-	// без инструментов своих баз.
+	// пустило, limit — предел запросов в сутки исчерпан, tokens — предел токенов,
+	// no-tools — помощник чата остался без инструментов своих баз.
 	Refused string `json:"refused,omitempty"`
 }
 
 const (
 	refusedNoRule  = "no-rule"
 	refusedLimit   = "limit"
+	refusedTokens  = "tokens"
 	refusedNoTools = "no-tools"
 )
 
@@ -104,6 +109,9 @@ type dayCounts struct {
 	n   map[countKey]int
 	// steps — шаги заданий чата, которые в счёт не пошли.
 	steps map[countKey]int
+	// used — сколько токенов потрачено, held — сколько занято под запросы, на которые
+	// ответа ещё нет (tokens.go).
+	used, held map[countKey]int64
 }
 
 type countKey struct{ user, route string }
@@ -168,6 +176,7 @@ func (c *dayCounts) undo(t taken, user, route string) {
 func (c *dayCounts) roll(day string) {
 	if c.day != day || c.n == nil {
 		c.day, c.n, c.steps = day, map[countKey]int{}, map[countKey]int{}
+		c.used, c.held = map[countKey]int64{}, map[countKey]int64{}
 	}
 }
 
@@ -181,8 +190,8 @@ func (g *Gateway) dayStart(t time.Time) time.Time {
 }
 
 // countWords — квитанция без единого из этих слов счёта не меняет: в ней нет ни номера
-// по правилу, ни шага задания, ни попытки, которую сменила своя модель.
-var countWords = [][]byte{[]byte(`"count":`), []byte(`"uncounted":`), []byte(`"down":{`)}
+// по правилу, ни шага задания, ни попытки, которую сменила своя модель, ни счёта токенов.
+var countWords = [][]byte{[]byte(`"count":`), []byte(`"uncounted":`), []byte(`"down":{`), []byte(`"spent":{`)}
 
 // restoreCounts — счёт этих суток из квитанций: текущий файл и повёрнутые
 // сегодня (в повёрнутом раньше квитанций этих суток нет; повёрнутые сегодня
@@ -193,7 +202,8 @@ var countWords = [][]byte{[]byte(`"count":`), []byte(`"uncounted":`), []byte(`"d
 // count для этого не годится: место, которое вернули, следующий запрос берёт с
 // тем же номером или бо́льшим (P-1100), — но меньше, чем он говорит за вычетом
 // замен, счёт быть не может: часть строк могла пропасть. Шаги заданий (uncounted)
-// считаются так же, отдельно. Файла нет — счёт с нуля; строка, которая не читается,
+// считаются так же, отдельно. Токены — наибольший spent в квитанциях ответов: каждая говорит,
+// сколько вышло за сутки вместе с ней. Файла нет — счёт с нуля; строка, которая не читается,
 // пропускается: она не своя.
 func (g *Gateway) restoreCounts() (pairs int, err error) {
 	now := g.cfg.Now()
@@ -222,6 +232,7 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 		of, req string
 		key     sumKey
 		n       int
+		tokens  int64 // сколько токенов вышло у key; у квитанции ответа
 	}
 	var all []place
 	replaced := map[string]bool{} // req попыток, которые сменила своя модель
@@ -231,7 +242,7 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 	for _, path := range files {
 		err := restoreLines(path, 0, countWords, func(line []byte) (t place, ok bool) {
 			r, err := gateway.ParseReceipt(line)
-			if err != nil || r.Step != StepRequest || r.Time.Before(start) || r.Time.After(now) {
+			if err != nil || r.Time.Before(start) || r.Time.After(now) {
 				return t, false
 			}
 			var b struct {
@@ -239,9 +250,17 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 				Route  string      `json:"route"`
 				Policy *PolicyNote `json:"policy"`
 				Down   *DownNote   `json:"down"`
+				Spent  *SpentNote  `json:"spent"`
 			}
 			if json.Unmarshal(r.Body, &b) != nil {
 				return t, false
+			}
+			if r.Step != StepRequest {
+				if r.Step != StepResponse || b.Spent == nil {
+					return t, false
+				}
+				t.key, t.tokens = sumKey{countKey: countKey{r.Action, b.Spent.Route}}, b.Spent.Tokens
+				return t, true
 			}
 			if b.Down != nil {
 				t.of = b.Down.Of
@@ -261,6 +280,9 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 			}
 			if t.n > 0 {
 				all = append(all, t)
+			}
+			if t.tokens > 0 {
+				g.counts.used[t.key.countKey] = max(g.counts.used[t.key.countKey], t.tokens)
 			}
 		})
 		if err != nil {
@@ -309,6 +331,9 @@ func (g *Gateway) rulesFor(who person, t *target) (*PolicyNote, policy.Decision)
 
 // refusalText — слова отказа по правилам для клиента.
 func refusalText(who person, route string, note *PolicyNote, day string) string {
+	if note.Refused == refusedTokens {
+		return fmt.Sprintf("%s has used the %d tokens a day that rule %d allows on %s (%d so far today, all that the model has read and written); they open again tomorrow (%s is today): ask your administrator", who.name, note.TokensLimit, note.Rule, route, note.Tokens, day)
+	}
 	if note.Refused == refusedLimit {
 		return fmt.Sprintf("%s has used the %d requests a day that rule %d allows on %s; they open again tomorrow (%s is today): ask your administrator", who.name, note.Limit, note.Rule, route, day)
 	}

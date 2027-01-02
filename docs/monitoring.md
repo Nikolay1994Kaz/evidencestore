@@ -652,7 +652,7 @@ The other metrics:
 | `esgate_local_in_flight`, `esgate_local_waiting` | gauge | Requests that the office's own model answers at the moment, and those that wait for [their turn](gateway-settings.md#the-queue-to-your-own-model), by `server`: its address. These two and the next two are there with `max_local_requests` only |
 | `esgate_local_limit` | gauge | `max_local_requests`, by `server` |
 | `esgate_local_wait_seconds` | histogram | How long a request waited for its turn, by `turn`: `private`, `question`, or `service` for what the chat asks for itself. A request that found a free place counts with its zero; one that got no turn is in `esgate_refused_total` |
-| `esgate_tokens_total` | counter | Tokens the models reported, by `route`, `to` and `kind`: `in` (read anew), `cache` (read from the model's cache or written to it), `out` (written). `in` and `cache` together are all that the model read |
+| `esgate_tokens_total` | counter | Tokens of the answers, as the models counted them, by `route`, `to` and `kind`: `in` (read anew), `cache` (read from the model's cache or written to it), `out` (written). `in` and `cache` together are all that the model read. An answer that came without a count is [estimated](rules.md#a-limit-in-tokens) from the length of its text |
 | `esgate_disk_free_bytes`, `esgate_disk_size_bytes` | gauge | Free space on the disk of the receipts, and its size |
 | `esgate_cloud_down` | gauge | 1 while the model API of the route, or one model of it, is [down](llm-gateway.md#what-counts-as-no-answer), 0 while it is not, by `route`. Every route to a cloud has it, with `when_down` and without. A route to the office's own model has none. After refusals it falls to 0 by itself when nobody has asked for 5 minutes |
 | `esgate_down_to_local_total` | counter | Requests that the office's own model answered because the cloud was down, by `route` and `why`: `unreachable`, `status 529` and the like, `overloaded`, or `sticky` for an agent's conversation that stays with that model. They count in `esgate_requests_total` too, as `to="local"` |
@@ -672,10 +672,10 @@ A route marked `local` counts as `to="local"`. So does a service request of Open
 | `sender` | The request has no name or token that the gateway accepts |
 | `vouch` | A service that vouches for people named nobody whom the gateway lets in, or it came from another address |
 | `busy`, `person` | The request was over `max_requests` or `max_requests_per_person` |
-| `local-busy` | The office's own model is busy, and the request did not get [its turn](gateway-settings.md#the-queue-to-your-own-model): the queue was full, or the wait too long |
+| `local-busy` | The office's own model is busy, and the request did not get [its turn](gateway-settings.md#the-queue-to-your-own-model): the wait would have been too long, or was |
 | `body` | The body was too large or did not arrive |
 | `receipt` | The receipt of the request could not be written |
-| `rule`, `limit` | No [rule](rules.md) lets the person use the route, or the requests of the day are used up. These two leave receipts |
+| `rule`, `limit`, `tokens` | No [rule](rules.md) lets the person use the route, or the requests or the [tokens](rules.md#a-limit-in-tokens) of the day are used up. These three leave receipts |
 | `no-tools` | A question to an [assistant of the chat](chat.md#when-a-system-is-missing) that has none of its systems: they are not open to the person, or their servers do not answer. It leaves a receipt |
 | `private` | The request holds something that [no label can stand for](private-requests.md#what-no-label-can-stand-for), and the route has no model of the office's own. It leaves a receipt |
 

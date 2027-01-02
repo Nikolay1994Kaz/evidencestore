@@ -1138,9 +1138,9 @@ func (p *PG) where(q Query, route bool) []string {
 	if route {
 		switch q.Route {
 		case "local":
-			where = append(where, "local <> ''")
+			where = append(where, localSQL)
 		case "cloud":
-			where = append(where, "local = '' AND request IS NOT NULL AND refused = '' AND error <> "+lit(refusedError))
+			where = append(where, cloudSQL)
 		case "refused": // как RouteOf: по квитанции запроса или по исходу
 			where = append(where, "(refused <> '' OR error = "+lit(refusedError)+")")
 		case routeExposed:
@@ -1161,6 +1161,13 @@ func (p *PG) where(q Query, route bool) []string {
 	return where
 }
 
+// cloudSQL, localSQL — куда запрос ушёл, как RouteOf: отказ — никуда, и на маршруте к своей модели
+// тоже (P-1210).
+const (
+	cloudSQL = `local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'`
+	localSQL = `local <> '' AND refused = '' AND error <> 'refused'`
+)
+
 // exposedSQL — запрос ушёл в облако с личным или мог уйти: то же, что Entry.leaked.
 const exposedSQL = `(exposed <> '' OR exposed_after <> '') AND ` + leftSQL
 
@@ -1176,12 +1183,12 @@ func (p *PG) ListRoutes(q Query) (Routes, error) {
 	if w := p.where(q, false); len(w) > 0 {
 		cond = " AND " + strings.Join(w, " AND ")
 	}
-	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> ''),
+	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE %[5]s), count(*) FILTER (WHERE %[6]s),
 	count(*) FILTER (WHERE refused <> '' OR error = 'refused'), count(*) FILTER (WHERE %[3]s), count(*) FILTER (WHERE %[4]s)
 FROM %[1]s.requests WHERE true%[2]s;
-SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k WHERE local <> ''%[2]s GROUP BY k;
+SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k WHERE %[6]s%[2]s GROUP BY k;
 SELECT k, count(DISTINCT req) FROM %[1]s.requests, unnest(string_to_array(exposed || ',' || exposed_after, ',')) AS k WHERE k <> '' AND %[3]s%[2]s GROUP BY k;
-SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(labelled, ',')) AS k WHERE %[4]s%[2]s GROUP BY k`, p.s, cond, exposedSQL, labelledSQL))
+SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(labelled, ',')) AS k WHERE %[4]s%[2]s GROUP BY k`, p.s, cond, exposedSQL, labelledSQL, cloudSQL, localSQL))
 	if err != nil {
 		return Routes{}, dbError{err}
 	}

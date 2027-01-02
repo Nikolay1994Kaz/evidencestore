@@ -331,9 +331,9 @@ if shutil.which("docker"):
         check((code == 0) == want.startswith(" ") and want in text, "the sign-in of the chat in the answers file:" + want.replace(secret, "FILE"))
     # Офис без своей модели (п. 163): чату хватает облака, и слова компании называет он же.
     code, text = run(install, "--answers", write(work + "/chat.ini", OFFICE + "[chat]\nadmin = admin@office.example\ncloud_url = https://api.openai.com/v1\ncloud_key_file = %s\n"
-                     "cloud_models = gpt-5.2\nwords = Romashka LLP, project Falcon\n" % write(work + "/cloud.key", "sk-check\n")), "--plan", quiet=True)
-    check(code == 0 and "--cloud https://api.openai.com/v1" in text and "--cloud-model gpt-5.2" in text and "--term 'Romashka LLP' --term 'project Falcon'" in text and
-          "--local-model" not in text and "--private-model" not in text, "an office without a model of its own: the chat asks the cloud alone, and the company's words go with it")
+                     "cloud_models = gpt-5.2\ncloud_tokens = 300000\nwords = Romashka LLP, project Falcon\n" % write(work + "/cloud.key", "sk-check\n")), "--plan", quiet=True)
+    check(code == 0 and "--cloud https://api.openai.com/v1" in text and "--cloud-model gpt-5.2" in text and "--cloud-tokens 300000" in text and "--term 'Romashka LLP' --term 'project Falcon'" in text and
+          "--local-model" not in text and "--private-model" not in text, "an office without a model of its own: the chat asks the cloud alone, and the company's words and the limit in tokens go with it")
 
 # Откат читает журнал базы; без wal_level = logical — отказ с командами, а не
 # сбой на последнем шаге.

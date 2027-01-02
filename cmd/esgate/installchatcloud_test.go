@@ -76,7 +76,7 @@ func TestInstallChatWithoutAnOwnModel(t *testing.T) {
 	for k, want := range map[string]string{
 		"OPENAI_API_BASE_URLS": "https://gate.office.example:8443/cloud", "OPENAI_API_KEYS": "sk-cloud", "DEFAULT_MODELS": "gpt-5.2",
 		"ENABLE_TITLE_GENERATION": "False", "ENABLE_TAGS_GENERATION": "False", "ENABLE_FOLLOW_UP_GENERATION": "False",
-		"DEFAULT_MODEL_METADATA": `{"capabilities":{"builtin_tools":false,"file_context":true,"vision":false}}`, "DEFAULT_MODEL_PARAMS": `{"function_calling":"legacy"}`,
+		"DEFAULT_MODEL_METADATA": `{"capabilities":{"builtin_tools":false,"file_context":true,"usage":true,"vision":false}}`, "DEFAULT_MODEL_PARAMS": `{"function_calling":"legacy"}`,
 	} {
 		if env[k] != want {
 			t.Errorf("%s=%s, want %s", k, env[k], want)
@@ -103,6 +103,39 @@ func TestInstallChatWithoutAnOwnModel(t *testing.T) {
 	b.planned()
 	if b.gateOf(); b.read("gate.json")+b.read("rules.json") != was {
 		t.Errorf("one more run changes the settings:\n%s\n%s", was, b.read("gate.json"))
+	}
+}
+
+// ⭐ --cloud-tokens (п. 173): предел в правиле рядом с пределом вопросов, со своей моделью и без неё;
+// следующий запуск его помнит, ноль снимает. Правила, написанные руками, сверяются и с ним.
+func TestInstallChatTokens(t *testing.T) {
+	for name, plan := range map[string][]string{
+		"the cloud alone":   cloudChat,
+		"beside an own one": append([]string{"cloud=https://api.openai.com/v1", "cloud_models+=gpt-5.2", "private_model=qwen3:8b", "cloud_group=Staff"}, plainChat...),
+	} {
+		b := newChatBench(t)
+		b.file("gate.json", `{"listen": "127.0.0.1:0", "receipts": "/var/lib/esgate/r.jsonl", "key": "/etc/esgate/k", "users_file": "users.json"}`)
+		b.file("rules.json", "")
+		b.file("cloud.key", "sk-cloud\n")
+		for _, c := range []struct {
+			pairs []string
+			want  int64
+		}{{plan, 0}, {[]string{"cloud_tokens=300000"}, 300000}, {nil, 300000}, {[]string{"cloud_limit=7"}, 300000}, {[]string{"cloud_tokens=0"}, 0}, {nil, 0}} {
+			b.planned(c.pairs...)
+			_, rules := b.gateOf()
+			if r := rules[0]; r.Route != "/cloud" || r.TokensPerDay != c.want || r.PerDay == 0 {
+				t.Errorf("%s, %q: %s", name, c.pairs, b.read("rules.json"))
+			}
+		}
+		for pair, want := range map[string]string{"cloud_tokens=500": "--cloud-tokens 500: a number from 1000 to 10000000000", "cloud_tokens=many": "--cloud-tokens many", "cloud_tokens=10000000001": "--cloud-tokens"} {
+			if errs, code := b.plan(pair); code == 0 || !strings.Contains(errs, want) {
+				t.Errorf("%s: exit %d, %s", pair, code, errs)
+			}
+		}
+	}
+	b := newChatBench(t)
+	if errs, code := b.plan(append([]string{"cloud_tokens=300000"}, plainChat...)...); code == 0 || !strings.Contains(errs, "--cloud-limit and --cloud-tokens go with --cloud") {
+		t.Errorf("without a cloud: exit %d, %s", code, errs)
 	}
 }
 

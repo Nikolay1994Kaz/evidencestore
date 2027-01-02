@@ -309,7 +309,7 @@
   {
    "name": "E2 настройки PostgreSQL приняты с 1c",
    "file": "cmd/esmcp/main.go",
-   "old": "if c.DSN != \"\" || c.Pooler || c.PoolerActions != nil || c.PGSource != \"\" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {",
+   "old": "if c.DSN != \"\" || c.Pooler || c.PoolerActions != nil || c.MaxConnections != nil || c.PGSource != \"\" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {",
    "new": "if false {"
   },
   {

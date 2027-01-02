@@ -376,6 +376,15 @@ func (p *TicketPage) arrange() {
 	p.Actions = []Action{}
 }
 
+// tokens — все токены запроса: прочитанное моделью, вместе с взятым из её кэша, и написанное.
+func (e *Entry) tokens() int64 {
+	n := e.TokensIn + e.TokensOut
+	if e.API == anthropicAPI {
+		n += e.TokensCache
+	}
+	return n
+}
+
 // tokens — все токены счёта.
 func (s *TicketSum) tokens() int64 { return s.TokensIn + s.TokensCache + s.TokensOut }
 

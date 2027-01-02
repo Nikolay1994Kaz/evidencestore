@@ -181,6 +181,10 @@ type Entry struct {
 	// TokensCache — токены входа, прочитанные из кэша модели и записанные в
 	// него. У Anthropic в TokensIn их нет, у OpenAI — уже есть.
 	TokensCache int64 `json:"tokens_cache,omitempty"`
+	// Estimated — модель токенов не назвала, и это прикидка шлюза по длине текста; Uncounted —
+	// не назвала, а прикидывать он ещё не умел (до п. 173). Столбцов для них в базе нет.
+	Estimated bool `json:"tokens_estimated,omitempty"`
+	Uncounted bool `json:"tokens_unknown,omitempty"`
 	// CostMicros — во что запрос обошёлся, в миллионных доллара США, по
 	// подсчёту клиента (только у запросов мимо шлюза).
 	CostMicros int64 `json:"cost_usd_micros,omitempty"`
@@ -294,16 +298,20 @@ func previewCalls(calls []ToolCall, n int) []ToolCall {
 
 // Policy — что решили правила шлюза о запросе (llmgate PolicyNote): номер
 // правила, каким по счёту в сутки был запрос под пределом и сам предел,
-// почему запрос не передан (no-rule, limit); Version — отпечаток файла
+// почему запрос не передан (no-rule, limit, tokens, no-tools); Version — отпечаток файла
 // правил.
 type Policy struct {
 	Version string `json:"version"`
 	Rule    int    `json:"rule,omitempty"`
 	Count   int    `json:"count,omitempty"`
 	// Uncounted — шаг задания из чата: под пределом, но не в счёте (п. 157).
-	Uncounted int    `json:"uncounted,omitempty"`
-	Limit     int    `json:"limit,omitempty"`
-	Refused   string `json:"refused,omitempty"`
+	Uncounted int `json:"uncounted,omitempty"`
+	Limit     int `json:"limit,omitempty"`
+	// Tokens — сколько токенов человек потратил за сутки до этого запроса, TokensLimit —
+	// предел правила на них (п. 173).
+	Tokens      int64  `json:"tokens,omitempty"`
+	TokensLimit int64  `json:"tokens_limit,omitempty"`
+	Refused     string `json:"refused,omitempty"`
 }
 
 // localRoute — причина в Local у запроса по маршруту к модели на своём
@@ -1180,6 +1188,7 @@ type responseBody struct {
 		Out        int64 `json:"out"`
 		CacheRead  int64 `json:"cache_read"`
 		CacheWrite int64 `json:"cache_write"`
+		Estimated  bool  `json:"estimated"`
 		Cost       int64 `json:"cost_usd_micros"`
 	} `json:"usage"`
 	Millis   int64     `json:"ms"`

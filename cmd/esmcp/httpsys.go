@@ -71,8 +71,8 @@ func (c *Config) httpSystem(dir string) []error {
 	if c.OneC != nil {
 		errs = append(errs, errors.New(`1c is for "system": "1c"`))
 	}
-	if c.DSN != "" || c.Pooler || c.PoolerActions != nil || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
-		errs = append(errs, errors.New("dsn, pooler, pooler_actions, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"http\" the timeouts are in the section http"))
+	if c.DSN != "" || c.Pooler || c.PoolerActions != nil || c.MaxConnections != nil || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
+		errs = append(errs, errors.New("dsn, pooler, pooler_actions, max_connections, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"http\" the timeouts are in the section http"))
 	}
 	h := c.HTTP
 	if h == nil {

@@ -96,7 +96,7 @@ The client shows the answer of the [gateway](llm-gateway.md) with its code.
 | `403`, `the token in the x-es-token header is not on the users list of this gateway` | The token was renewed or revoked | `esgate users renew -name ivanov -setup ivanov.essetup`, then run `essetup` with the new file |
 | `403`, `the personal token of … ended at …` | Its term is over | The same, with a new term: `-expires 90d` |
 | `403`, `… may not use this gateway` | There is no `llm` in the person's `access` | `esgate users access -name ivanov -access …`, with the whole list |
-| `403`, `no rule lets … use /…`; `… has used the … requests a day that rule … allows on /…` | The [rules](rules.md) do not open this route to the person, or the daily limit is used up | Change the rule, or wait: the limit starts again the next day |
+| `403`, `no rule lets … use /…`; `… has used the … requests a day that rule … allows on /…`, or `the … tokens a day` | The [rules](rules.md) do not open this route to the person, or the daily limit is used up | Change the rule, or wait: the limit starts again the next day |
 | `404`, `this gateway has no route "…"; its routes are …` | The address in the client has no route in it, or another one | Take a route from the message: [Settings by hand](employees-machines.md#settings-by-hand) |
 | `429`, `… has … requests to the models in flight, the limit for one person`; `503`, `the gateway is handling … requests at once, its limit` | All places of the person or of the gateway are taken | Wait: the places free up. If it repeats: [Limits on requests](gateway-settings.md#limits-on-requests) |
 | `503`, `the office's own model is busy: …` | More requests came to it than it answers at once, and the turn of this one did not come | Wait a minute: the clients repeat it by themselves. If it repeats: [The queue to your own model](gateway-settings.md#the-queue-to-your-own-model) |
@@ -118,6 +118,7 @@ More messages: [employees' machines](employees-machines.md#if-something-goes-wro
 | `This model is not open to you. Choose another model or ask your administrator.` | No [rule](rules.md) opens this route to the person or their group | Add the rule, if they should have it |
 | `Your chat account has no access to the AI. Ask your administrator.` | The gateway does not let the person in. The usual reason in the log of `esgate` is `nobody on the users list has this email` | Give the person an email in the users file, or open the chat to [a whole domain](chat.md#people-without-an-entry-and-groups-of-open-webui) |
 | `The chat cannot reach the AI right now. Tell your administrator.` | The model API or the office's own model does not answer | See `502` in the table above |
+| Every question to one model ends with an error that names `stream_options` | The chat asks the model how many tokens the answer took, and this model API does not know that question | In the chat: Settings > Models > the model > Capabilities, turn "Usage" off. The gateway then estimates the tokens of its answers |
 
 More messages: [the chat](chat.md#if-something-goes-wrong).
 

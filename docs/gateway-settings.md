@@ -55,7 +55,7 @@ The gateway reads one JSON file, named with `-config`. Without `-config` it take
    private: fingerprints /etc/evidencestore/esgate/fingerprints.json: 1240 values of the company's lists, 1 template
    alerts about private data in the cloud (iin, card, secret, listed) -> slack, at most one in 60 minutes about a person and a kind; try them with -notify-test
    alerts about a model API that has not answered for a minute, and when it answers again -> slack
-   the office's own model gets 2 requests at once; 8 more wait up to 60 seconds for their turn: private ones first, then questions, then the titles and tags of the chat
+   the office's own model gets 2 requests at once; those who get a turn within 60 seconds wait for it: private ones first, then questions, then the titles and tags of the chat
    ```
 
    If it cannot, the check prints `error:` with everything it found wrong at once, and exits with 1.
@@ -350,7 +350,7 @@ Some conversations stay with the office's own model: one that holds [something p
 | `max_requests` | number | `256` | How many requests to the models the gateway handles at once, 1 to 65536. A request counts from its body in memory to the end of its answer. One more gets `503` at once |
 | `max_requests_per_person` | number | `16`, or `max_requests` if that is lower | How many of them one person may have at once, 1 to `max_requests`. One more gets `429` at once |
 | `max_local_requests` | number | none: as many as come | How many requests the office's own model gets at once, 1 to `max_requests`. The rest wait for their turn: [The queue to your own model](#the-queue-to-your-own-model) |
-| `max_local_queue` | number | 4 for each of `max_local_requests` | How many requests may wait for it, 1 to 65536 |
+| `max_local_queue` | number | none: all who get a turn in time | How many requests may wait for it, 1 to 65536. Without it the gateway works out by itself [who will not get a turn](#the-queue-to-your-own-model) |
 | `local_wait_seconds` | number | `60` | How long a request waits for its turn, 1 to 3600 |
 
 A refusal over the first two limits carries `Retry-After: 5`, leaves no receipt and is counted in one line of the log a minute. Claude Code and Codex repeat a request that got `503` by themselves.
@@ -373,7 +373,7 @@ The turn goes to:
 
 1. **private requests**, because they have nowhere else to go, and the conversations that hold something private. They go first one for each person: the second private request of the same person waits with the questions;
 2. **questions**: on a route to your own model, and those that a cloud on a route with `when_down` did not answer;
-3. **what the chat asks for itself** and nobody waits for: the title of a conversation, its tags, the follow-up questions.
+3. **what the chat asks for itself** and nobody waits for: the title of a conversation, its tags, the follow-up questions. It gives way to the question it came with, and waits up to ten minutes.
 
 Within each of them people take turns. The second request of a person waits until everybody else has had one, whoever came first.
 
@@ -381,11 +381,12 @@ Within each of them people take turns. The second request of a person waits unti
 |---|---|
 | A place is free, or the turn comes within `local_wait_seconds` | The answer. `waited_ms` in the [receipt](gateway-receipts.md) says how long the request waited |
 | The turn does not come in time | `503` with `Retry-After: 15`. Claude Code and Codex repeat the request by themselves, and a person in the chat reads that the model is busy |
-| The queue is full | The same, at once. Whoever is last in order gets it, even when they are waiting already: a private question pushes out the title of somebody's conversation |
+| The turn will not come in time | The same, at once. The gateway knows how long the model has taken for an answer lately and how many requests are ahead |
+| The queue has a length, `max_local_queue`, and is full | The same, at once. Whoever is last in order gets it, even when they are waiting already: a private question pushes out the title of somebody's conversation |
 
 Such a refusal leaves no receipt, because the request went nowhere, and it does not count toward the `limit` of a [rule](rules.md). Only when a cloud was asked first and did not answer, that attempt stays in the journal and in the count. The log has a line about it, and [`esgate_refused_total{why="local-busy"}`](monitoring.md#the-gateway-for-ai-models) counts it.
 
-- **Keep the queue short.** With answers of 15 seconds, the fourth in the queue waits a minute. A person who waits longer has closed the page.
+- **The queue is as long as a minute allows.** With one answer at a time and 15 seconds for each, four people wait, and the next one reads at once that the model is busy. With four at a time sixteen wait. A person who would wait longer has closed the page. After a start the gateway takes 15 seconds for an answer, until it has seen some.
 - **The queue belongs to the address of the model**, not to a route. `localhost` and `127.0.0.1` are one address. Two models behind one LiteLLM share a queue.
 - **A waiting request counts** toward `max_requests` and `max_requests_per_person`.
 - **A client that takes nothing for a minute loses its place**: the gateway cuts the connection. This shows once the buffers of the network are full, after some megabytes. A shorter answer to a laptop that has been closed is written to its end first. A model that is silent cuts nobody off.

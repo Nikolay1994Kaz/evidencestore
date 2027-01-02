@@ -737,12 +737,17 @@ func TestFirstStartWaitsOnlyWhenItHelps(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			limit := 20 * time.Second // ошибка приходит сразу, а срок — на медленную машину
-			if tc.waits {
-				limit = 300 * time.Millisecond
-			}
-			ctx, stop := context.WithTimeout(context.Background(), limit)
+			ctx, stop := context.WithTimeout(context.Background(), 20*time.Second) // ошибка приходит сразу, а срок — на медленную машину
 			defer stop()
+			if tc.waits { // сказал, что ждёт, и ждёт дальше, пока его не остановят (P-1215)
+				go func() {
+					for ctx.Err() == nil && !strings.Contains(log.String(), waitsToBegin) {
+						time.Sleep(5 * time.Millisecond)
+					}
+					time.Sleep(200 * time.Millisecond)
+					stop()
+				}()
+			}
 			err = c.Run(ctx)
 			if tc.waits {
 				if err != nil || ctx.Err() == nil || !strings.Contains(log.String(), waitsToBegin) {

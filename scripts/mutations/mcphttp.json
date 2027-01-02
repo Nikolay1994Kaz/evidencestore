@@ -124,8 +124,8 @@
   {
    "name": "H20 idle_close 0 закрывает соединения",
    "file": "internal/mcpcore/http.go",
-   "old": "\tif h.cfg.IdleClose <= 0 {\n\t\treturn\n\t}\n\th.mu.Lock()\n\tlist",
-   "new": "\th.mu.Lock()\n\tlist"
+   "old": "\tif h.cfg.IdleClose <= 0 {\n\t\treturn\n\t}\n\tnow := h.now()",
+   "new": "\tnow := h.now()"
   },
   {
    "name": "H21 неизвестный метод ревизии 2026-07-28 — 200, а не 404",
@@ -172,7 +172,7 @@
   {
    "name": "C5 поля сетевого режима без listen молча не действуют",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\tif c.TLSCert != \"\" || c.TLSKey != \"\" || len(c.Agents) > 0 || c.UsersFile != \"\" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil || c.MetricsListen != \"\" {",
+   "old": "\t\tif c.TLSCert != \"\" || c.TLSKey != \"\" || len(c.Agents) > 0 || c.UsersFile != \"\" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil || c.MaxConnections != nil || c.MetricsListen != \"\" {",
    "new": "\t\tif false {"
   },
   {

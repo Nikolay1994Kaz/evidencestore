@@ -271,7 +271,7 @@ def causes():
 
 
 def refusals():
-    return [("limit", T("the requests of the day are used up", "исчерпан предел на день")), ("rule", T("no rule lets the person use it", "нет правила, которое пускает")),
+    return [("limit", T("the requests of the day are used up", "исчерпан предел на день")), ("tokens", T("the tokens of the day are used up", "исчерпан предел токенов на день")), ("rule", T("no rule lets the person use it", "нет правила, которое пускает")),
             ("sender", T("no valid token", "нет годного токена")), ("vouch", T("the chat named somebody unknown", "чат назвал незнакомого")),
             ("busy", T("too many requests at once", "слишком много запросов сразу")), ("person", T("one person sent too many at once", "слишком много сразу от одного")),
             ("body", T("the request is too large or broken", "запрос слишком большой или оборван")), ("path", T("no such address", "нет такого адреса")),
