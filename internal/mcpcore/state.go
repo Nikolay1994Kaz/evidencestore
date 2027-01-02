@@ -231,7 +231,7 @@ func (c *Core) count(s *state, a gateway.Action, r gateway.Receipt) {
 			s.Open = slices.Delete(s.Open, i, i+1)
 		}
 		u.doubted(c.adapter, cut, a, r, r.Time)
-		if action && a.Cause != CauseRate && a.Cause != CauseRole && !ByRules(a.Cause) {
+		if action && a.Cause != CauseRate && a.Cause != CauseRole && a.Cause != CauseStopped && !ByRules(a.Cause) {
 			rows := 0
 			if a.Outcome == "committed" || a.Outcome == "unknown" {
 				rows = a.Rows

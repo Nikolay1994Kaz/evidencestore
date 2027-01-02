@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -263,7 +264,7 @@ func TestActionsOfARecord(t *testing.T) {
 		t.Errorf("the search by a new value: %q", got)
 	}
 	d, ok := a.Detail("0.a-2")
-	if !ok || d.Full != what || d.Change == nil || d.Change.System != "amocrm" || d.Change.Record != "id 9007199254740993" || len(d.Change.Fields) != 3 || d.Note != "" {
+	if !ok || d.Full != what || d.Change == nil || d.Change.System != "amocrm" || d.Change.Record != "id 9007199254740993" || len(d.Change.Fields) != 3 || !d.Change.Read || d.Note != "" {
 		t.Fatalf("the card: %v %+v %+v", ok, d.Action, d.Change)
 	}
 	if f := d.Change.Fields[0]; f.Name != "note" || f.Before != nil || *f.After != "Привет" {
@@ -276,7 +277,7 @@ func TestActionsOfARecord(t *testing.T) {
 		t.Errorf("a change that is there as asked: %+v", d.Change)
 	}
 	// Отказ по правилам: систему не спрашивали, прежнего нет.
-	if d, _ := a.Detail("0.a-4"); d.Change == nil || d.Change.Record != "id 5" || len(d.Change.Fields) != 1 || d.Change.Fields[0].Before != nil || d.Kind != "change" {
+	if d, _ := a.Detail("0.a-4"); d.Change == nil || d.Change.Record != "id 5" || len(d.Change.Fields) != 1 || d.Change.Fields[0].Before != nil || d.Change.Read || d.Kind != "change" {
 		t.Errorf("a refused change: %+v", d)
 	}
 	// Файла нет — в карточке остаётся строка списка и сказано почему.
@@ -893,9 +894,24 @@ func TestActionsRefusedUndosByRulesDoNotHideTheUndo(t *testing.T) {
 	if e := a.List(ActionQuery{User: "intruder", Limit: 1000}); len(e) != 2*maxUndosOfOne {
 		t.Errorf("the refusals themselves: %d rows", len(e))
 	}
-	for cause, want := range map[string]bool{mcpcore.CauseNoRule: true, mcpcore.CauseReadOnly: true, mcpcore.CauseNoUndo: true, mcpcore.CauseRate: false, mcpcore.CauseRole: false} {
-		if refusedByRules(cause) != want {
-			t.Errorf("refusedByRules(%q) != %v: the page's words differ from the core's", cause, want)
+	for cause, want := range map[string]bool{mcpcore.CauseNoRule: true, mcpcore.CauseReadOnly: true, mcpcore.CauseNoUndo: true, mcpcore.CauseStopped: true, mcpcore.CauseRate: false, mcpcore.CauseRole: false} {
+		if refusedAtOnce(cause) != want {
+			t.Errorf("refusedAtOnce(%q) != %v: the page's words differ from the core's", cause, want)
 		}
+	}
+}
+
+// Отказ, за которым стоит человек, называет его: кто остановил агентов и кто запретил.
+func TestActionsNameWhoRefused(t *testing.T) {
+	pg := newMCP(t, t.TempDir(), "pg", "esmcp", 3)
+	pg.write("stop-1", stepOutcome, map[string]any{"agent": "ivanov", "tool": "query", "outcome": "refused", "cause": mcpcore.CauseStopped, "by": "petrova"})
+	pg.write("deny-1", stepOutcome, map[string]any{"agent": "ivanov", "tool": "execute", "outcome": "refused", "cause": mcpcore.CauseDenied, "by": "sidorova"})
+	pg.write("rate-1", stepOutcome, map[string]any{"agent": "ivanov", "tool": "execute", "outcome": "refused", "cause": mcpcore.CauseRate})
+	got := map[string]string{}
+	for _, e := range actionsOf(t, pg.source()).List(ActionQuery{}) {
+		got[e.ID] = e.By
+	}
+	if want := map[string]string{"stop-1": "petrova", "deny-1": "sidorova", "rate-1": ""}; !reflect.DeepEqual(got, want) {
+		t.Errorf("who: %v, want %v", got, want)
 	}
 }

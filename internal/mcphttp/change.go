@@ -156,6 +156,9 @@ func (s *Server) change(st *mcpcore.Step, rc *Receipt, t *tool, in input, approv
 		rc.Cause = mcpcore.CauseCancelled
 		return err
 	}
+	if err := st.Halted(); err != nil { // агентов остановили
+		return err
+	}
 	// Намерение — раньше, чем изменение уйдёт. Ссылаться ему не на что: своего
 	// журнала действий, который лёг бы в хранилище рядом, у системы нет.
 	if err := st.Intent(); err != nil {

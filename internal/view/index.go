@@ -411,6 +411,9 @@ type Status struct {
 	// Tickets — в списке есть запросы с номером задачи: по нему страница
 	// показывает вкладку задач.
 	Tickets bool `json:"tickets,omitempty"`
+	// Settings — есть записи о смене правил и людей, и смотрящему они видны: вкладка
+	// «Правила и люди».
+	Settings bool `json:"settings,omitempty"`
 }
 
 // Index — запросы из файлов шлюза. Poll дочитывает новое.
@@ -427,6 +430,7 @@ type Index struct {
 	// его результат; ticketed — сколько запросов списка с номером задачи.
 	carried   map[string]*Entry
 	ticketed  int
+	settings  []Settings // смены правил и людей, по порядку файлов (settings.go)
 	receipts  int
 	notIntact int
 	problems  []Problem
@@ -601,6 +605,10 @@ func (ix *Index) take(line []byte, at place) {
 		if failed(b) {
 			u.Errors++
 		}
+		return
+	}
+	if s, ok := settingsOf(r); ok {
+		ix.takeSettings(s, c)
 	}
 }
 
@@ -930,7 +938,7 @@ func (ix *Index) Users() []UserStats {
 func (ix *Index) Status() Status {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	s := Status{Receipts: ix.receipts, Requests: len(ix.entries), NotIntact: ix.notIntact, Last: ix.last, Read: ix.read, Tickets: ix.ticketed > 0,
+	s := Status{Receipts: ix.receipts, Requests: len(ix.entries), NotIntact: ix.notIntact, Last: ix.last, Read: ix.read, Tickets: ix.ticketed > 0, Settings: len(ix.settings) > 0,
 		Problems: append([]Problem(nil), ix.problems...), Restored: ix.restored, Store: "memory"}
 	for _, f := range ix.files {
 		s.Files = append(s.Files, f.Path)
@@ -1207,6 +1215,8 @@ type Source interface {
 	ListCarriers(ids []string) (map[string]Carrier, error)
 	ListAskers(acts []Loose) (map[string]Carrier, error)
 	Question(c Carrier) (*Question, error)
+	// Смены правил и людей (settings.go), новые сверху.
+	ListSettings() ([]Settings, error)
 }
 
 func (ix *Index) ListRequests(q Query) ([]Entry, error) { return ix.Requests(q), nil }

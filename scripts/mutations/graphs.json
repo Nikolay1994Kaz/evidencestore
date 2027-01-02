@@ -343,7 +343,7 @@
   {
    "name": "GR56 отказы страницы одобрений — только бывшие",
    "file": "internal/approver/metrics.go",
-   "old": "by(\"why\", t.refused, whyToken, whyPerson, whyOwn)",
+   "old": "by(\"why\", t.refused, whyToken, whyPerson, whyOwn, whyNotAll)",
    "new": "by(\"why\", t.refused)"
   },
   {

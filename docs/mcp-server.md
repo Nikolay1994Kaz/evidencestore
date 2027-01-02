@@ -292,6 +292,7 @@ In each case the agent is told not to split the change, not to retry it, and to 
 - **What a row is** depends on the system. In PostgreSQL the database itself counts the rows, from the statistics of the transaction, so changes made by triggers, by cascades and inside `WITH` count. In 1C a row is an object or a register record ([1C](1c.md#outcomes)). In a system with an HTTP API one action changes one record.
 - **The limits are counted for the agent**, over all its sessions. A restart does not reset them.
 - **Between what an agent may do alone and what it may not do at all** there is a third way: [approval by a person](approvals.md).
+- **All agents at once** are stopped by a person, with [one button on the page of approvals](approvals.md#stop-all-agents). Then every call is refused, reads too, with the cause `stopped`.
 
 **What `reply_timeout` covers.** It is how long the server waits for an answer to the queries it sends itself: `BEGIN`, its settings, the row count, `COMMIT`, the queries of the undo. The agent's own SQL is under `statement_timeout`. If the database accepts the request to cancel and still does not answer, the connection is closed 5 seconds later.
 
@@ -363,7 +364,7 @@ The network mode needs `agents` or `users_file`. `agent` and `owner` at the top 
 |---|---|---|---|
 | `service` | text | required | The name of this server in the rules file and in `access` of the users file: 1 to 64 letters, digits and `.` `_` `-` |
 | `policy` | path | required | [The rules file](rules.md), one for the whole office |
-| `approvals` | section | none | Whose decisions the server follows when a rule has `approve_over`: [Approvals](approvals.md#settings-of-esmcp-the-section-approvals) |
+| `approvals` | section | none | Whose decisions the server follows when a rule has `approve_over`, and whose button [stops all agents](approvals.md#stop-all-agents): [Approvals](approvals.md#settings-of-esmcp-the-section-approvals) |
 | `notify` | section | none | Who gets the alerts of the server. For 1C and HTTP systems only: [Alerts](http.md#alerts). For PostgreSQL the collector sends them |
 
 The limits `max_rows`, `action_row_limit`, `actions_per_minute`, `window_rows` and `window` were in this file in earlier versions. The server refuses them at start and prints the rule to write in their place.
@@ -383,7 +384,7 @@ The limits `max_rows`, `action_row_limit`, `actions_per_minute`, `window_rows` a
 | Flag | What it does |
 |---|---|
 | `-config FILE` | The settings file. `mcp.json` by default |
-| `-check` | Reads the settings, the rules, the key, the key in `approvals` and the users file as a start does, prints the rules of this server and exits. Code 0: all of it is good; 1: not. A line `warning:` names [agents on whose changes nobody can decide](approvals.md#a-small-company); the code stays 0 |
+| `-check` | Reads the settings, the rules, the key, the key in `approvals` and the users file as a start does, prints the rules of this server and exits. Code 0: all of it is good; 1: not. A line `warning:` names [agents on whose changes nobody can decide](approvals.md#a-small-company); the code stays 0. Says so when a person [has stopped the agents](approvals.md#stop-all-agents) |
 | `-check -rules NEW` | The same check for a new rules file, before it replaces the old one. It checks the rules, and whether somebody can decide under them, but not the key |
 | `-setup-sql -tables public.orders,public.customers` | Prints the SQL that makes the role of `dsn` in the database, with the rights on these tables and nothing else. A superuser of the database runs it. With `-read-only` the role may only read them |
 | `-pubkey` | Prints the public key of the server (64 hex) |

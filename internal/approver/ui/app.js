@@ -10,8 +10,9 @@
 const POLL = 3000;
 // open — ref открытого запроса, shown — что о нём показано; lost — номер из
 // адреса, которого среди видимых запросов нет (сказать об этом один раз).
-// first — когда разрешённый запрос показан впервые (outcome).
-const state = { rows: [], me: null, open: "", shown: null, lost: "", timer: null, busy: false, sig: "", first: {} };
+// first — когда разрешённый запрос показан впервые (outcome). stopped — остановка агентов,
+// которая идёт (drawStop).
+const state = { rows: [], me: null, open: "", shown: null, lost: "", timer: null, busy: false, sig: "", first: {}, stopped: null };
 const $ = (id) => document.getElementById(id);
 
 function token() { return sessionStorage.getItem("esapprove-token") || ""; }
@@ -210,7 +211,8 @@ async function refresh() {
     $("problem").hidden = !data.problems;
     $("problem").textContent = data.problems ? "Квитанций с нарушенной подписью или цепочкой: " + num(data.problems) + ". Решать по таким нельзя; покажите это администратору." : "";
     $("restored").hidden = !data.restored;
-    $("restored").textContent = data.restored ? "Сервер поднят из копии, снятой " + stamp(data.restored.copied) + ". Запросов и решений между ней и поломкой эта страница не знает: прежний сервер мог успеть их выполнить." : "";
+    $("restored").textContent = data.restored ? "Сервер поднят из копии, снятой " + stamp(data.restored.copied) + ". Запросов и решений между ней и поломкой эта страница не знает: прежний сервер мог успеть их выполнить. Если агентов после копии остановили, остановите их снова." : "";
+    drawStop(data.stopped || null);
     draw();
     followOpen();
   } catch (e) {
@@ -446,6 +448,71 @@ function untilRead() {
   window.addEventListener("resize", check); // окно стало больше — листать уже нечего
 }
 
+// --- остановка агентов (DECISIONS, п. 164) ---
+
+const serversText = () => (state.me.servers || []).join(", ");
+
+// drawStop — агенты остановлены: кем, когда и почему. Перерисовывается, только когда другое:
+// иначе каждые 3 с из-под пальца уходила бы кнопка.
+function drawStop(h) {
+  if (JSON.stringify(h) === JSON.stringify(state.stopped) && $("stop").hidden === Boolean(h)) return;
+  state.stopped = h;
+  $("stop").hidden = Boolean(h);
+  $("stopped").hidden = !h;
+  if (!h) return;
+  $("stopped").replaceChildren(...[
+    el("p", null, el("b", { text: "Агенты остановлены" }), " · " + h.by + ", " + stamp(h.at)),
+    h.comment ? plainly("p", "", "Почему: «" + h.comment + "»") : null,
+    el("p", { text: "Ни один агент ничего не читает и не меняет здесь: " + serversText() + ". Разрешённое раньше тоже не выполнится." }),
+    h.resume ? button("main", "Пустить агентов снова", () => askStop(false)) : el("p", { text: "Пустить их снова может " + h.by + " или тот, кто видит все отделы." }),
+  ].filter(Boolean));
+}
+
+// askStop — спросить ещё раз и, если человек хочет, почему.
+function askStop(stop, said) {
+  state.open = "stop"; // запрос из адреса (followOpen) сюда не лезет
+  state.shown = null;
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  const h = state.stopped;
+  const c = el("div", { class: "content" }, el("h2", { id: "d-title", text: stop ? "Остановить всех агентов?" : "Пустить агентов снова?" }));
+  if (said) c.append(el("div", { class: "box bad", text: said }));
+  if (stop) {
+    c.append(el("p", { text: "Пока их не пустят снова, ни один агент ничего не прочтёт и не изменит здесь: " + serversText() + ". Изменение, которое идёт прямо сейчас, отменится, если его ещё можно отменить." }),
+      el("p", { class: "muted", text: "Модели и чат отвечать продолжат, только без этих систем. Остановка записывается с вашим именем, и её видят все, кто решает на этой странице." }));
+  } else {
+    if (h) c.append(plainly("p", "", "Остановил(а) " + h.by + ", " + stamp(h.at) + (h.comment ? ": «" + h.comment + "»" : "") + "."));
+    c.append(el("p", { text: "Агенты снова будут работать по правилам и своим пределам." }));
+  }
+  const why = el("textarea", { id: "why", rows: "2", maxlength: String(Math.floor(state.me.max_comment / 2)) });
+  const buttons = el("div", { class: "buttons" });
+  const act = async () => {
+    for (const b of buttons.children) b.disabled = true;
+    try {
+      await api("api/stop", { stop, comment: why.value });
+      closeRequest();
+      await refresh();
+    } catch (e) {
+      if (e.code === 401) return;
+      await refresh();
+      askStop(stop, stopFailure(e));
+      $("why").value = why.value;
+    }
+  };
+  buttons.append(button(stop ? "halt" : "allow", stop ? "Остановить" : "Пустить", act), button("", "Не сейчас", closeRequest));
+  show(c, el("div", { class: "decide" },
+    el("label", { for: "why", text: stop ? "Почему (необязательно): это прочтут агенты и все, кто здесь решает" : "Что выяснили или исправили (необязательно)" }), why, buttons));
+  buttons.firstChild.focus();
+}
+
+function stopFailure(e) {
+  switch (e.code) {
+  case 403: return "Агентов остановил другой человек: пустить их может он или тот, кто видит все отделы.";
+  case 409: return state.stopped ? "Агенты уже остановлены: " + state.stopped.by + ", " + stamp(state.stopped.at) + "." : "Агенты уже работают.";
+  case 503: return "Не записано, и ничего не изменилось. Причина — в журнале esapprove.";
+  }
+  return "Не вышло: " + e.message;
+}
+
 function failureText(e) {
   switch (e.code) {
   case 403: return "Это изменение вашего агента: решить должен другой человек.";
@@ -461,6 +528,7 @@ function failureText(e) {
 function showLogin(error) {
   clearInterval(state.timer); state.timer = null;
   sessionStorage.removeItem("esapprove-token");
+  $("stop").hidden = true;
   $("login").hidden = false; $("app").hidden = true; $("detail").hidden = true; $("live").hidden = true; $("me").hidden = true;
   $("login-error").hidden = !error; $("login-error").textContent = error || "";
   $("token").value = ""; $("token").focus();
@@ -475,11 +543,13 @@ async function start() {
   $("login").hidden = true; $("app").hidden = false; $("me").hidden = false;
   $("me").textContent = "Решения — от имени: " + state.me.name;
   state.sig = "";
+  $("stop").hidden = false;
   await refresh();
   if (!state.timer) state.timer = setInterval(refresh, POLL);
 }
 
 $("login-form").addEventListener("submit", (e) => { e.preventDefault(); sessionStorage.setItem("esapprove-token", $("token").value.trim()); start(); });
+$("stop").addEventListener("click", () => askStop(true));
 $("close").addEventListener("click", closeRequest);
 $("detail").addEventListener("click", (e) => { if (e.target === $("detail")) closeRequest(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("detail").hidden) closeRequest(); });

@@ -100,7 +100,9 @@ manager = director
 #tables = public.customers, public.orders
 # Who may change data; everybody else the server lets in only reads.
 #writers = ivanov, petrova
-# A change of more rows than this waits for one of the approvers.
+# A change of more rows than this waits for one of the approvers. They have a page in
+# the browser, and a button there stops all agents at once. Without approve_over nothing
+# waits for them, and the button is there.
 #approve_over = 50
 #approvers = petrova
 # yes: make the server's role in the database now, with psql of this machine as
@@ -439,8 +441,8 @@ function MakePlan($sections, $have) {
             if ($s.v["approve_over"] -notmatch '^\d{1,9}$') { throw "${where}: approve_over = $($s.v['approve_over']): a number of rows" }
             if ($who.Count -eq 0 -and -not $have.approvals) { throw "${where}: approve_over needs approvers: who decides about the large changes" }
             $with["ApproveOver"] = [int] $s.v["approve_over"]
-            if ($who.Count -gt 0) { $with["Approvers"] = $who }
-        } elseif ($who.Count -gt 0) { throw "${where}: approvers go with approve_over: from how many rows a change waits for them" }
+        }
+        if ($who.Count -gt 0) { $with["Approvers"] = $who }
         $null = $steps.Add(@{ what = "$($s.name): agents and $about"; script = "install-mcp.ps1"; with = $with; of = @($s); units = @("esmcp-$($s.name)") })
         if ($s.kind -eq "postgres" -and (YesNo ([string] (Val $s.v "prepare")))) {
             $null = $steps.Add(@{ what = "$($s.name): the server's role in the database"; script = "psql"; with = [ordered]@{ Name = $s.name }; of = @($s); units = @() })
@@ -608,6 +610,21 @@ function Ago([string] $mask) {
     return "just now"
 }
 
+# StoppedBy — кто и когда остановил агентов на странице одобрений (DECISIONS,
+# п. 164); пусто — они работают.
+function StoppedBy {
+    $last, $at = $null, ""
+    try {
+        foreach ($line in @(Get-Content -LiteralPath (Join-Path $Data "esapprove\receipts\decisions.jsonl") -Encoding UTF8 -ErrorAction Stop)) {
+            if (-not $line.Contains('"step":"stop"') -and -not $line.Contains('"step":"resume"')) { continue }
+            $last = $line | ConvertFrom-Json
+            $at = if ($line -match '"time":"(\d{4}-\d\d-\d\d)T(\d\d:\d\d)') { "$($matches[1]) $($matches[2]) UTC" } else { "" }
+        }
+    } catch { }
+    if ((Val $last "step") -cne "stop") { return "" }
+    return "ALL AGENTS ARE STOPPED by $(Val (Val $last "body") "by") since ${at}: the button on that page lets them go on; "
+}
+
 # Told — кого зовут, когда действие агента ждёт человека или исход его не
 # известен: имена получателей и серверы, о которых не говорят никому. О 1С и
 # системах с HTTP API говорит сам сервер, о базе — сборщик её журнала.
@@ -645,7 +662,7 @@ function ShowStatus($have) {
     }
     if ($have.approvals) {
         $port = PortOf (Join-Path $Data "esapprove\approve.json") 8097
-        $rows += , @("approvals", "esapprove", $port, "https://${name}:$port", "last decision: $(Ago (Join-Path $Data 'esapprove\receipts\decisions.jsonl*'))")
+        $rows += , @("approvals", "esapprove", $port, "https://${name}:$port", "$(StoppedBy)last decision: $(Ago (Join-Path $Data 'esapprove\receipts\decisions.jsonl*'))")
     }
     foreach ($n in $have.servers) {
         $conf = ReadJson (Join-Path $Data "esmcp\$n\mcp.json")
@@ -900,6 +917,18 @@ function Questions($have) {
         }
         AskPeople $v $kind
         $null = $out.Add(@{ kind = $kind; name = $name; v = $v })
+    }
+
+    # Кнопка «Остановить агентов» — на странице одобрений, одна на все серверы (DECISIONS, п. 164).
+    $added = @($out | Where-Object { @("postgres", "system", "1c") -contains $_.kind })
+    if ($added.Count -gt 0 -and -not $have.approvals -and @($added | Where-Object { Val $_.v "approvers" }).Count -eq 0) {
+        Write-Host ""
+        Write-Host "   When something goes wrong, one button can stop every agent at all of these systems"
+        Write-Host "   at once: a page in the browser."
+        if (AskYes "Set it up?" $true) {
+            $manager = [string] (@($out | Where-Object { $_.kind -eq "office" } | ForEach-Object { Val $_.v "manager" }) + "" | Select-Object -First 1)
+            $added[0].v["approvers"] = Ask "Who may press it? Logins with commas" $manager { param($a) if (-not $a) { "an answer is needed" } else { & $someNames $a } } "director"
+        }
     }
 
     if ($have.collectors.Count -eq 0) {

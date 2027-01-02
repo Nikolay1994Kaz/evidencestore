@@ -12,6 +12,7 @@
   <h1>Одобрения</h1>
   <div id="live" class="live off" hidden><span class="pulse"></span><span id="live-text">подключение…</span></div>
   <div id="me" class="me" hidden></div>
+  <button id="stop" type="button" class="deny" hidden>Остановить агентов</button>
 </header>
 <section id="login" hidden>
   <form id="login-form">
@@ -23,6 +24,7 @@
   </form>
 </section>
 <main id="app" hidden>
+  <div id="stopped" class="box bad halt" role="status" hidden></div>
   <p id="problem" class="box bad" hidden></p>
   <p id="restored" class="box warn" hidden></p>
   <h2>Ждут решения <span id="n-waiting" class="n"></span></h2>

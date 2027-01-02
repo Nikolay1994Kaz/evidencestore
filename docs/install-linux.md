@@ -79,7 +79,7 @@ It asks a few questions. Enter takes the answer in brackets. Nothing is changed 
 
 1. **This server.** Its name or address, the certificate, the login of the first manager.
 2. **The office's own model.** The installer looks for one at the usual ports of Ollama and LiteLLM and names what it found. Without a model of your own, what is private goes to the cloud and is only marked. It also asks whether this model answers the agents while the cloud does not.
-3. **What agents may work with.** A PostgreSQL database, a system with an HTTP API, 1C, as many as you have. For each: who may change data there, and whether a person approves the changes. A PostgreSQL of this machine is found by itself: the installer names its databases and the tables of the one you choose.
+3. **What agents may work with.** A PostgreSQL database, a system with an HTTP API, 1C, as many as you have. For each: who may change data there, and whether a person approves the changes. A PostgreSQL of this machine is found by itself: the installer names its databases and the tables of the one you choose. If nobody approves changes, it offers the page with [the button that stops all agents](approvals.md#stop-all-agents).
 4. **The chat for the employees**, if there is Docker and a model. If the office has servers of step 3, the installer also asks whether the chat's people may [work with them there](chat.md#the-databases-in-the-chat).
 5. **The evidence store**, and who time-stamps it.
 6. **The graphs** of all this in Grafana, if there is Docker. The answer in brackets is no: they can be added any day.
@@ -254,7 +254,7 @@ Run it again after a change of the file:
 
 - A section that has not changed is not touched: its service is not restarted, and nobody's work is cut off.
 - A section with a changed setting, or with a newer file of a key, is installed again.
-- A section you delete from the file stays installed. To take a server away: `sudo ./install-mcp.sh --name jira --remove`.
+- A section you delete from the file stays installed. To take a server away: `sudo ./install-mcp.sh --name jira --remove`. It leaves the page of approvals too, and the manager's page goes on showing what its agents did.
 
 The file holds no keys. Delete the files with keys it names once the servers and the chat run: they keep copies of their own, and a run of the installer does not ask for the files again.
 
@@ -293,7 +293,7 @@ Before the first step the installer checks what it can: the files it names, the 
 | `tables` | The tables agents work with: `public.customers, public.orders`. The server's role gets nothing else |
 | `writers` | Who may change data. Everybody else the server lets in only reads |
 | `approve_over` | A change of more rows than this waits for a person |
-| `approvers` | Who decides. Nobody decides about their own agent. If one person decides about everything: [A small company](approvals.md#a-small-company) |
+| `approvers` | Who decides, and who can [stop all agents](approvals.md#stop-all-agents). Nobody decides about their own agent. If one person decides about everything: [A small company](approvals.md#a-small-company). Without `approve_over` nothing waits for them, and the page has the button alone |
 | `prepare` | `yes`: make the role in the database now, as the user `postgres` of this machine. `no`: write the SQL to a file |
 | `keep_changes` | `yes`: the store keeps the rows before and after each change, and an action can be undone. Needs `[store]` |
 | `agents_only` | With `keep_changes`: raise an alert on every change of these tables that did not come through the server. Only for tables no other program writes |
@@ -430,7 +430,7 @@ sudo ./install-mcp.sh --name 1c-trade --port 8446 --title "1C Trade" \
 - **The database.** The script makes up a role, `esmcp_pg_shop`, and its password. The role gets the rows of the tables you named and nothing else: to read, and to change once a rule lets somebody change data. With `--setup-db` it makes the role as the user `postgres` of this machine; without it, it writes the SQL to a file, with the password as a SCRAM verifier and not as text. Run it again with `--tables` alone for a new list of tables, or after a change of the rules.
 - **Everything the parameters do not say** goes into a file of settings, `--settings FILE` ([The settings of esmcp](mcp-server.md)).
 - **The rules.** When the rules file has no rule of this server, the script adds two: the people of `--writers` may change data (100 rows an action, 1,000 rows an hour, 10 actions a minute; in a system with an HTTP API one record an action and 50 an hour), and everybody the server lets in may read. Rules that are there are never changed. Rules you took out stay out, and the server then refuses every call: that is how a database is closed. The rules: [Rules](rules.md).
-- **Approvals.** `--approve-over 50 --approvers petrova` puts changes of more than 50 rows before a person and sets up the page where they decide ([Approvals](approvals.md)).
+- **Approvals.** `--approve-over 50 --approvers petrova` puts changes of more than 50 rows before a person and sets up the page where they decide ([Approvals](approvals.md)). `--approvers petrova` alone sets the page up for [the button that stops all agents](approvals.md#stop-all-agents). Where the page is there, every server of this machine follows it.
 - `--loopback` listens on 127.0.0.1 without TLS, for a trial with the agents on the same machine.
 - At the end the script waits until the server listens and prints what it wrote to its log. A database or a 1C it could not reach is named there.
 

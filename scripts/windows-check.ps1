@@ -338,6 +338,32 @@ try {
     Check ((Fetch "https://localhost:8096/api/requests" @{ Authorization = "Bearer $ivanov" }).Status -eq 401) "the employee's token does not open the page"
     $views = Join-Path $data "esview\log\views.jsonl"
     Check ((Test-Path $views) -and (Shared $views).Contains('"viewer":"director"')) "the view log names the manager"
+    # Запись о смене правил и людей (п. 165): шлюз видит, что список другой, и называет команду.
+    # Правка руками — без имени. Записку рядом со списком служба читает и не пишет.
+    # Смены — таблицами: поля, которого в ответе нет, у таблицы — пусто, а у объекта — ошибка.
+    function Changes { $x = Fetch "https://localhost:8096/api/settings" $auth; if ($x.Status -eq 200) { $x.Text | ConvertFrom-Json -AsHashtable | ForEach-Object { $_ } } }
+    function About($change, [string] $person) { return @($change["changes"] | Where-Object { $_ -and $_["person"] -eq $person }).Count -eq 1 }
+    $added = $null
+    for ($i = 0; $i -lt 40 -and -not $added; $i++) {
+        $added = Changes | Where-Object { $_["what"] -eq "people" -and (About $_ "ivanov") -and -not $_["first"] } | Select-Object -First 1
+        if (-not $added) { Start-Sleep -Seconds 1 }
+    }
+    Check ($added -and $added["intact"] -and -not $added["hand"] -and @($added["by"] | Where-Object { $_ -and $_["with"] -eq "esgate users add" -and $_["name"] }).Count -ge 1) "the gateway records who was added to the list, and that esgate users add did it"
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($ivanov))).ToLower()
+    Check ([IO.File]::ReadAllText($users).Contains($hash) -and -not (Shared (Join-Path $data "esgate\receipts\gate.jsonl")).Contains($hash)) "and nothing of the token"
+    $note = (& icacls.exe "$users.by" | Out-String)
+    Check ($note -match 'NT SERVICE\\esgate:\(R\)' -and $note -notmatch 'NT SERVICE\\esgate:\([^)]*[MWF]' -and $note -notmatch 'Everyone|BUILTIN\\Users|Authenticated Users') "the gateway's service reads the note beside the list, and does not write it"
+    $listWas = [IO.File]::ReadAllText($users)
+    $byHand = $listWas | ConvertFrom-Json
+    $byHand.users | Where-Object { $_.name -eq "ivanov" } | ForEach-Object { $_.department = "Warehouse" }
+    [IO.File]::WriteAllText($users, (ConvertTo-Json $byHand -Depth 10))
+    $hand = $null
+    for ($i = 0; $i -lt 40 -and -not $hand; $i++) {
+        $hand = Changes | Where-Object { $_["hand"] -and (About $_ "ivanov") } | Select-Object -First 1
+        if (-not $hand) { Start-Sleep -Seconds 1 }
+    }
+    Check ($hand -and @($hand["by"] | Where-Object { $_ }).Count -eq 0 -and (ConvertTo-Json $hand -Depth 10).Contains("Warehouse")) "a change with an editor is recorded as one by hand, without a name"
+    [IO.File]::WriteAllText($users, $listWas)
     $m = Fetch "http://127.0.0.1:9466/metrics"
     Check ($m.Text -match '(?m)^esgate_up 1' -and $m.Text -match 'esgate_requests_total\{[^}]*\} 1') "the gateway's metrics"
     Check ((Fetch "http://127.0.0.1:9467/metrics").Text -match '(?m)^esview_up 1') "the page's metrics"
@@ -642,7 +668,7 @@ try {
     function Texts { return (@($users, $rulesPath, $mcpConf | ForEach-Object { [IO.File]::ReadAllText($_) }) -join "|") }
     $before = Texts
     foreach ($bad in @(
-            @(@("-Approvers", "petrova"), "gowith-ApproveOver", "-Approvers without -ApproveOver"),
+            @(@("-ApprovePort", "8098"), "gowith-Approvers", "a port for a page that is not there"),
             @(@("-ApproveOver", "500"), "allowsupto500rowsanaction", "a number that is not less than the row_limit of the rule"))) {
         $r = Script "powershell.exe" $mcp (@("-Name", "pg-shop", "-Bin", $Bin) + $bad[0])
         Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match $bad[1] -and (Texts) -eq $before -and -not (Test-Path $pageConf) -and
@@ -667,9 +693,16 @@ try {
     $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
     $w = @(([IO.File]::ReadAllText($rulesPath) | ConvertFrom-Json).rules | Where-Object { $_.service -eq "pg-shop" })
     $pagePub = (& (Join-Path $programs "esreceipt.exe") pubkey -key (Join-Path $data "esapprove\keys\esapprove.key") | Select-Object -Last 1).Trim()
-    Check ($ac.listen -eq "0.0.0.0:8097" -and @($ac.servers).Count -eq 1 -and $ac.servers[0].name -eq $title -and $ac.servers[0].gateway_key -eq $pubMcp -and
+    Check ($ac.listen -eq "0.0.0.0:8097" -and $ac.servers[0].name -eq $title -and $ac.servers[0].gateway_key -eq $pubMcp -and
         $mc.approvals.receipts -eq "C:/ProgramData/evidencestore/esapprove/receipts/decisions.jsonl" -and $mc.approvals.gateway_key -eq $pagePub -and
         $mc.approvals.url -eq "https://localhost:8097/" -and $w[0].approve_over -eq 50 -and $w[0].row_limit -eq 500) "the server and the page know each other's receipts and key, and the rule has approve_over"
+    # Кнопка «Остановить агентов» (п. 164) — одна на всю машину: к странице
+    # пришёл и сервер 1С, которого сейчас не называли.
+    $oc = [IO.File]::ReadAllText($onecConf) | ConvertFrom-Json
+    $pub1C = (& (Join-Path $programs "esreceipt.exe") pubkey -key (Join-Path $data "esmcp\1c-trade\keys\esmcp.key") | Select-Object -Last 1).Trim()
+    Check (@($ac.servers).Count -eq 2 -and $ac.servers[1].name -eq "1c-trade" -and $ac.servers[1].gateway_key -eq $pub1C -and (Running "esmcp-1c-trade") -and
+        ($oc.approvals | ConvertTo-Json -Compress) -eq ($mc.approvals | ConvertTo-Json -Compress) -and $flat.Contains("esmcp-1c-tradefollowsthepageofapprovalstoo") -and
+        $flat -match 'onebuttontherestopsallagentsof:[^:]+,1c-trade') "the other server of this machine follows the page too"
     $a1 = $null
     for ($i = 0; $i -lt 30; $i++) {
         try { $a1 = Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $petrova" } } catch { $a1 = $null }
@@ -678,6 +711,25 @@ try {
     }
     $a2 = Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $petrov" }
     Check ($a1 -and $a1.Status -eq 200 -and @(401, 403) -contains $a2.Status) "the page lets in a person who decides, and not petrov, who does not"
+    # petrova жмёт кнопку — сервер отказывает и чтению; базы здесь нет, и видно,
+    # что до неё дело не дошло. Пустила — сервер идёт в базу снова.
+    function Stop([string] $body) {
+        return [int] (Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8097/api/stop" -ContentType "application/json" -Body $body -Headers @{ Authorization = "Bearer $petrova" }).StatusCode
+    }
+    function Asked {
+        $call = '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"query","arguments":{"sql":"SELECT 1"}}}'
+        return [string] (Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8444/mcp" -ContentType "application/json" -Body $call -Headers @{ Authorization = "Bearer $petrov"; Accept = $accept }).Content
+    }
+    $stop = Stop '{"stop": true, "comment": "wrong prices"}'
+    $said = Asked
+    $ErrorActionPreference = "Continue"
+    $checked = @(& (Join-Path $programs "esmcp.exe") -config $onecConf -check 2>&1 | ForEach-Object { [string] $_ }) -join "`n"
+    $ErrorActionPreference = "Stop"
+    Check ($stop -eq 200 -and $said.Contains("petrova has stopped all agents (") -and $said.Contains("wrong prices") -and $checked.Contains("the agents are stopped: petrova has stopped them")) "petrova stops the agents with one button, at both servers: $said"
+    $again = Stop '{"stop": true}'
+    $go = Stop '{"stop": false}'
+    $said = Asked
+    Check ($again -eq 409 -and $go -eq 200 -and -not $said.Contains("stopped all agents")) "she lets them go on: $said"
     # Свой ключ у агента (п. 146): в файле для машины того, кто решает, — токен
     # его агента: сервер базы с ним пускает, страница одобрений — нет. Файл с
     # токеном самого человека команда не пишет.

@@ -78,7 +78,7 @@ func TestTidyLoopDeletesWhatTheCollectorSent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
-	go func() { defer close(done); tidyLoop(ctx, g) }()
+	go func() { defer close(done); loop(ctx, tidyEvery, g.Tidy) }()
 	time.Sleep(5 * tidyEvery)
 	if _, err := os.Stat(rotated); err != nil {
 		t.Fatalf("удалён до подтверждения хранилища: %v", err)

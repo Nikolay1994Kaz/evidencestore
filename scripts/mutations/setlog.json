@@ -1,0 +1,492 @@
+{
+ "packages": [
+  "./internal/setlog/",
+  "./internal/view/",
+  "./cmd/esgate/",
+  "./internal/llmgate/"
+ ],
+ "run": "^Test(FirstRecord|ChangesOf|WhoChanged|TheNoteMay|ChangedWhile|AFileNobody|TheReceiptThat|TheRulesAre|ManyChanges|Notes|TheGatewayRecords|ChangedUsage|ChangedWaits|ACommandWithout|Settings|WhoSeesSettings|OwnJournalHasNo|Page|StatsStartAtZero|PGMovesVersion)",
+ "note": "Запись о смене правил и людей (DECISIONS, п. 165): что считается сменой и когда она пишется, кто поменял — по запискам, предел квитанции, вкладка «Правила и люди» в памяти и в PostgreSQL, кому она видна.",
+ "mutations": [
+  {
+   "name": "W1 испорченное состояние — молча",
+   "file": "internal/setlog/setlog.go",
+   "old": "if err != nil && !errors.Is(err, os.ErrNotExist) {\n\t\tw.st = state{}",
+   "new": "if false {\n\t\tw.st = state{}"
+  },
+  {
+   "name": "W2 испорченное состояние остаётся наполовину",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\tw.st = state{}\n",
+   "new": ""
+  },
+  {
+   "name": "W3 файл, которого нет в настройках, сверяется",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\tif f.path == \"\" && *f.was == nil {\n\t\t\tcontinue // файла нет и не было\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "W4 о беде с файлом — на каждой сверке",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\t\tif w.said[f.what] != err.Error() {",
+   "new": "\t\t\tif true {"
+  },
+  {
+   "name": "W5 о беде с файлом — ни слова",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\t\tif w.said[f.what] != err.Error() {",
+   "new": "\t\t\tif false {"
+  },
+  {
+   "name": "W6 о новой беде после исправления — ни слова",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\tdelete(w.said, f.what)\n",
+   "new": ""
+  },
+  {
+   "name": "W7 файл убрали из настроек — записи нет",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\treturn &seen{}, nil\n",
+   "new": "\t\treturn nil, nil\n"
+  },
+  {
+   "name": "W8 о файле, которого нет в настройках, — на каждой сверке",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\tif was.Sum == \"\" {\n\t\t\treturn nil, nil\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "W9 огромный файл читается",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tif len(raw) > maxFile {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "W10 тот же файл пишется снова",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tif was != nil && sum == was.Sum {\n\t\treturn nil, nil\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "W11 негодный файл записан как смена",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tnow, err := read(raw)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n",
+   "new": "\tnow, err := read(raw)\n\tif err != nil {\n\t\tnow = &seen{}\n\t}\n"
+  },
+  {
+   "name": "W12 записки о свежем файле не ждут",
+   "file": "internal/setlog/setlog.go",
+   "old": "at.Sub(fi.ModTime()).Abs() < settle {",
+   "new": "fi == nil {"
+  },
+  {
+   "name": "W13 записки ждут без конца",
+   "file": "internal/setlog/setlog.go",
+   "old": "at.Sub(fi.ModTime()).Abs() < settle {",
+   "new": "fi != nil {"
+  },
+  {
+   "name": "W14 с запиской тоже ждут",
+   "file": "internal/setlog/setlog.go",
+   "old": "sum, was.At); hand && err == nil {",
+   "new": "sum, was.At); (hand || true) && err == nil {"
+  },
+  {
+   "name": "W15 не легло — а считается записанным",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tif !written {\n\t\treturn false\n\t}\n",
+   "new": "\t_ = written\n"
+  },
+  {
+   "name": "W16 легло с ошибкой сброса — пишется ещё раз",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tif !written {\n\t\treturn false\n\t}\n",
+   "new": "\tif !written || err != nil {\n\t\treturn false\n\t}\n"
+  },
+  {
+   "name": "W17 поменяли, пока шлюз стоял, — не сказано",
+   "file": "internal/setlog/setlog.go",
+   "old": "b.Was, b.Stopped = old.Sum, !w.live[what]",
+   "new": "b.Was = old.Sum"
+  },
+  {
+   "name": "W18 на ходу — а сказано, что стоял",
+   "file": "internal/setlog/setlog.go",
+   "old": "b.Was, b.Stopped = old.Sum, !w.live[what]",
+   "new": "b.Was, b.Stopped = old.Sum, true"
+  },
+  {
+   "name": "W19 с какого времени файл был прежним — не сказано",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\t\tb.Since = &since\n",
+   "new": "\t\t\t_ = since\n"
+  },
+  {
+   "name": "W20 первый взгляд не назван первым",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\tb.First, old = true, &seen{}",
+   "new": "\t\told = &seen{}"
+  },
+  {
+   "name": "W21 чей файл убрали — не сказано",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\t\tb.File = old.File // настройки шлюза файла больше не называют\n",
+   "new": ""
+  },
+  {
+   "name": "W22 кто поменял — не сказано",
+   "file": "internal/setlog/setlog.go",
+   "old": "if b.By, b.Hand, err = authors(path, old.Sum, now.Sum, old.At); err != nil {",
+   "new": "if _, _, err = authors(path, old.Sum, now.Sum, old.At); err != nil {"
+  },
+  {
+   "name": "W23 записки не прочесть — молчит",
+   "file": "internal/setlog/setlog.go",
+   "old": "if b.By, b.Hand, err = authors(path, old.Sum, now.Sum, old.At); err != nil {",
+   "new": "if b.By, b.Hand, err = authors(path, old.Sum, now.Sum, old.At); false {"
+  },
+  {
+   "name": "W24 о группах правил — ни слова",
+   "file": "internal/setlog/setlog.go",
+   "old": "b.Changes = append(groups(old.Groups, now.Groups), rules(old.Entries, now.Entries)...)",
+   "new": "b.Changes = rules(old.Entries, now.Entries)"
+  },
+  {
+   "name": "W25 состояние не сохраняется",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tif err := w.save(); err != nil {",
+   "new": "\tif err := error(nil); err != nil {"
+  },
+  {
+   "name": "W26 токен — в квитанции",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tdelete(m, \"token_sha256\")\n",
+   "new": ""
+  },
+  {
+   "name": "W27 в состоянии — отпечаток токена как есть",
+   "file": "internal/setlog/setlog.go",
+   "old": "Key: hex.EncodeToString(key[:8])",
+   "new": "Key: hex.EncodeToString(key[:0]) + p.Token"
+  },
+  {
+   "name": "W28 новый токен не виден",
+   "file": "internal/setlog/setlog.go",
+   "old": "case !bytes.Equal(was[i].Text, e.Text) || was[i].Key != e.Key:",
+   "new": "case !bytes.Equal(was[i].Text, e.Text):"
+  },
+  {
+   "name": "W29 о новом токене не сказано",
+   "file": "internal/setlog/setlog.go",
+   "old": "c := Change{Person: e.Name, Token: was[i].Key != e.Key}",
+   "new": "c := Change{Person: e.Name}"
+  },
+  {
+   "name": "W30 убранные люди не названы",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\tif find(now, e.Name) < 0 {\n",
+   "new": "\t\tif false {\n"
+  },
+  {
+   "name": "W31 группа названа человеком",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\tout[i].Group, out[i].Person = out[i].Person, \"\"\n",
+   "new": "\t\t_ = i\n"
+  },
+  {
+   "name": "W32 вставка сверху меняет всё, что ниже",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tkept := common(was[from:a], now[from:b])\n",
+   "new": "\tkept := [][2]int(nil)\n"
+  },
+  {
+   "name": "W33 правило, о котором не спорят, читается как другое",
+   "file": "internal/setlog/setlog.go",
+   "old": "\tfor a > from && b > from && bytes.Equal(was[a-1].Text, now[b-1].Text) {\n\t\ta, b = a-1, b-1\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "W34 правила об одном не узнаются",
+   "file": "internal/setlog/setlog.go",
+   "old": "return fmt.Sprintf(\"%q %q %q\", r.Service, r.Who, r.Route)",
+   "new": "return fmt.Sprintf(\"%q\", r.Service)"
+  },
+  {
+   "name": "W35 правила одной службы не пара",
+   "file": "internal/setlog/setlog.go",
+   "old": ", func(r about) string { return fmt.Sprintf(\"%q\", r.Service) }",
+   "new": ""
+  },
+  {
+   "name": "W36 убранное правило, ставшее другим, названо ещё и убранным",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\t\tif !taken[x] {\n\t\t\t\tout",
+   "new": "\t\t\tif !taken[x] || true {\n\t\t\t\tout"
+  },
+  {
+   "name": "W37 номер у изменённого — прежний",
+   "file": "internal/setlog/setlog.go",
+   "old": "c := Change{Rule: j + y + 1, Now",
+   "new": "c := Change{Rule: i + y + 1, Now"
+  },
+  {
+   "name": "W38 квитанция растёт без предела",
+   "file": "internal/setlog/setlog.go",
+   "old": "\t\tif size > maxChanges {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "W39 сколько не поместилось — не сказано",
+   "file": "internal/setlog/setlog.go",
+   "old": "return all[:i], len(all) - i",
+   "new": "return all[:i], 0"
+  },
+  {
+   "name": "N1 записка без прежнего отпечатка",
+   "file": "internal/setlog/note.go",
+   "old": "\t\tn.Was = sumOf(was)\n",
+   "new": "\t\t_ = was\n"
+  },
+  {
+   "name": "N2 записки растут без конца",
+   "file": "internal/setlog/note.go",
+   "old": "\t\tlines = lines[max(0, len(lines)-maxNotes):]\n",
+   "new": ""
+  },
+  {
+   "name": "N3 прежние записки стёрты",
+   "file": "internal/setlog/note.go",
+   "old": "lines := append(bytes.Split(bytes.TrimSpace(old), []byte(\"\\n\")), line)",
+   "new": "lines := [][]byte{line}"
+  },
+  {
+   "name": "N4 права у записок — свои",
+   "file": "internal/setlog/note.go",
+   "old": "\treturn like(at, path)\n",
+   "new": "\treturn nil\n"
+  },
+  {
+   "name": "N5 правка руками до команды не видна",
+   "file": "internal/setlog/note.go",
+   "old": "\t\thand = hand || n.Was != \"\" && n.Was != at\n",
+   "new": ""
+  },
+  {
+   "name": "N6 правка руками после команды не видна",
+   "file": "internal/setlog/note.go",
+   "old": "return by, hand || at != now, nil",
+   "new": "return by, hand, nil"
+  },
+  {
+   "name": "N7 старые записки — о новой смене",
+   "file": "internal/setlog/note.go",
+   "old": "for from > 0 && notes[from-1].Now != was && notes[from-1].Time.After(since) {",
+   "new": "for from > 0 {"
+  },
+  {
+   "name": "N8 записки старше прежней сверки — в счёт",
+   "file": "internal/setlog/note.go",
+   "old": " && notes[from-1].Time.After(since) {",
+   "new": " {"
+  },
+  {
+   "name": "N9 sudo: назван root",
+   "file": "internal/setlog/note.go",
+   "old": "if s := os.Getenv(\"SUDO_USER\"); s != \"\" && s != \"root\" {",
+   "new": "if s := \"\"; s != \"\" {"
+  },
+  {
+   "name": "N10 имя из двух строк",
+   "file": "internal/setlog/note.go",
+   "old": "\t\tif r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) && r != ' ' {",
+   "new": "\t\tif false && r == utf8.RuneError && unicode.IsControl(r) {"
+  },
+  {
+   "name": "N11 слова без предела",
+   "file": "internal/setlog/note.go",
+   "old": "\tfor len(s) > maxWord {",
+   "new": "\tfor false {"
+  },
+  {
+   "name": "N12 записки не прочесть — будто их нет",
+   "file": "internal/setlog/note.go",
+   "old": "\tif err != nil {\n\t\treturn nil, true, err\n\t}\n",
+   "new": "\tif err != nil {\n\t\treturn nil, true, nil\n\t}\n"
+  },
+  {
+   "name": "N13 слова записки чужой рукой — как есть",
+   "file": "internal/setlog/note.go",
+   "old": "By{Name: clean(n.Name), With: clean(n.With), Time: n.Time}",
+   "new": "By{Name: n.Name, With: n.With, Time: n.Time}"
+  },
+  {
+   "name": "L1 права записок шире, чем у файла",
+   "file": "internal/setlog/like_unix.go",
+   "old": "return os.Chmod(at, fi.Mode().Perm())",
+   "new": "return os.Chmod(at, 0o644)"
+  },
+  {
+   "name": "C1 команда записки без замка",
+   "file": "cmd/esgate/changed.go",
+   "old": "\tunlock, err := users.Lock(*file, editWait)\n",
+   "new": "\tunlock, err := users.Lock(*file+\".other\", editWait)\n"
+  },
+  {
+   "name": "C2 каким файл был — не сказано",
+   "file": "cmd/esgate/changed.go",
+   "old": "\t\t\twas, err = os.ReadFile(*before)\n",
+   "new": "\t\t\t_, err = os.ReadFile(*before)\n"
+  },
+  {
+   "name": "C3 о незаписанной записке — ни слова",
+   "file": "cmd/esgate/changed.go",
+   "old": "\t\tfmt.Fprintf(stderr, \"note: who made",
+   "new": "\t\tfmt.Fprintf(io.Discard, \"note: who made"
+  },
+  {
+   "name": "C4 без слов о себе — записка пустая",
+   "file": "cmd/esgate/changed.go",
+   "old": " || *with == \"\" {",
+   "new": " {"
+  },
+  {
+   "name": "U1 записка и от команды, которая ничего не меняла",
+   "file": "cmd/esgate/users.go",
+   "old": "if now := f.Raw(); !bytes.Equal(was, now) {",
+   "new": "if now := f.Raw(); !bytes.Equal(was, now) || true {"
+  },
+  {
+   "name": "U2 команда записки не оставляет",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\t\tleaveNote(*file, was, now, \"esgate users \"+args[0], stderr)\n",
+   "new": ""
+  },
+  {
+   "name": "M1 шлюз за файлами не следит",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tloops.Go(func() { loop(lctx, settingsEvery, watch.Check) })\n",
+   "new": "\t\t_ = watch\n"
+  },
+  {
+   "name": "M2 без правил и списка людей не следят вовсе",
+   "file": "cmd/esgate/main.go",
+   "old": "if cfg.UsersFile != \"\" || cfg.Policy != \"\" {",
+   "new": "if cfg.UsersFile != \"\" && cfg.Policy != \"\" {"
+  },
+  {
+   "name": "G1 смены не считаются",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tg.stats.add(&g.stats.recorded, action)\n",
+   "new": ""
+  },
+  {
+   "name": "V1 чужое действие с тем же шагом — смена",
+   "file": "internal/view/settings.go",
+   "old": "r.Step != setlog.Step || r.Action != setlog.ActionPeople && r.Action != setlog.ActionRules || json",
+   "new": "r.Step != setlog.Step || json"
+  },
+  {
+   "name": "V2 копия файла — вторая смена",
+   "file": "internal/view/settings.go",
+   "old": "\tif slices.ContainsFunc(ix.settings, func(x Settings) bool { return x.hash == s.hash }) {\n\t\treturn\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "V3 поправленная квитанция — цела",
+   "file": "internal/view/settings.go",
+   "old": "\ts.Intact, s.Problem = c.intact, c.problem\n",
+   "new": ""
+  },
+  {
+   "name": "V4 смен в памяти — без предела",
+   "file": "internal/view/settings.go",
+   "old": "\tif n := len(ix.settings) - maxSettings; n > 0 {",
+   "new": "\tif n := 0; n > 0 {"
+  },
+  {
+   "name": "V5 старые сверху",
+   "file": "internal/view/settings.go",
+   "old": "return b.Time.Compare(a.Time)",
+   "new": "return a.Time.Compare(b.Time)"
+  },
+  {
+   "name": "V6 правка в базе не видна",
+   "file": "internal/view/settings.go",
+   "old": "if p.cfg.Keys.Verify(r, time.Time{}) != nil && s.Problem == \"\" {",
+   "new": "if false {"
+  },
+  {
+   "name": "V7 не квитанция в базе — пропущена молча",
+   "file": "internal/view/settings.go",
+   "old": "\t\t\tout = append(out, Settings{Problem: \"the receipt in the database is not a receipt of the gateway\"})\n",
+   "new": ""
+  },
+  {
+   "name": "V8 смены видит каждый",
+   "file": "internal/view/settings.go",
+   "old": "\tif !v.all {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "V9 кто смотрел — не записано",
+   "file": "internal/view/settings.go",
+   "old": "\tif !s.viewed(w, ViewEvent{Viewer: v.name, What: \"settings\"}, true) {\n\t\treturn\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "V10 вкладка обещана тому, кто её не увидит",
+   "file": "internal/view/own.go",
+   "old": "\tst.Settings = st.Settings && viewerOf(r.Context()).all\n",
+   "new": ""
+  },
+  {
+   "name": "V11 в памяти вкладки нет",
+   "file": "internal/view/index.go",
+   "old": ", Settings: len(ix.settings) > 0,",
+   "new": ","
+  },
+  {
+   "name": "P1 в базу смены не пишутся",
+   "file": "internal/view/pg.go",
+   "old": "\tif len(b.settings) > 0 {\n\t\tp.settingsSQL(&q, b.settings)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "P2 срок хранения смен не касается",
+   "file": "internal/view/pg.go",
+   "old": "; DELETE FROM %[1]s.settings WHERE at < %[2]s",
+   "new": ""
+  },
+  {
+   "name": "P3 вкладка из базы не обещана",
+   "file": "internal/view/pg.go",
+   "old": "Settings: flag(r[7]), ",
+   "new": ""
+  },
+  {
+   "name": "P4 старые сверху, из базы",
+   "file": "internal/view/settings.go",
+   "old": "ORDER BY at DESC, hash LIMIT",
+   "new": "ORDER BY at, hash LIMIT"
+  },
+  {
+   "name": "P5 чем квитанция не цела, в базе не сказано",
+   "file": "internal/view/settings.go",
+   "old": "lit(r.hash), ts(r.e.Time), lit(r.line), lit(r.problem))",
+   "new": "lit(r.hash), ts(r.e.Time), lit(r.line), lit(\"\"))"
+  },
+  {
+   "name": "J1 у нового слова правил нет слов",
+   "file": "internal/view/ui/settings.js",
+   "old": "  many(\"window_read_kb\", (n) => \"читает до \" + n + \" КБ\" + per);\n",
+   "new": ""
+  },
+  {
+   "name": "J2 имя в двух сценариях",
+   "file": "internal/view/ui/settings.js",
+   "old": "const ruleLine = (r) =>",
+   "new": "const when = (r) =>"
+  }
+ ]
+}

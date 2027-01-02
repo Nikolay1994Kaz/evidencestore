@@ -53,6 +53,8 @@ const (
 	// заново, а прежний ответ на этом месте разговора данные уже изменил
 	// (again.go, п. 157): номер его действия — в Action.Repeats.
 	CauseAskedAgain = "asked-again"
+	// CauseStopped — люди остановили агентов (halt.go, п. 164): вызов не начат или не доведён.
+	CauseStopped = "stopped"
 )
 
 // ByRules — отказ по правилам: причина cause — одна из CauseNoRule,

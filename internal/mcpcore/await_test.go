@@ -90,9 +90,11 @@ func (b *bench) waiting(wait, beat time.Duration) *Core { return b.waitingOf("de
 // waitingOf — то же ядро у агента agent.
 func (b *bench) waitingOf(agent string, wait, beat time.Duration) *Core {
 	a := &waitAdapter{benchAdapter: benchAdapter{b: b, agent: agent}}
+	p := b.approvals()
+	p.Wait, p.poll, p.beat = wait, 5*time.Millisecond, beat
 	a.core = New(Config{Now: func() time.Time { return b.now }, Rules: func() Grant {
 		return Grant{Version: "v1", Rule: 1, Write: !b.readOnly, Undo: true, Limits: b.lim, Owner: b.owner}
-	}, Approvals: &Approvals{Source: b.desk.Source(), URL: deskURL, Wait: wait, poll: 5 * time.Millisecond, beat: beat}}, a)
+	}, Approvals: p}, a)
 	return a.core
 }
 

@@ -665,6 +665,9 @@ func (s *Server) undo(actionID, reason, approval string, apply bool) (string, er
 			return st.Ask(c.ok, false)
 		}
 		c.plan.LimitRows(func(rows int) error {
+			if err := st.Halted(); err != nil {
+				return &undoLimit{mcpcore.CauseStopped, map[string]any{"rows": rows}, err}
+			}
 			if s.lim().RowLimit > 0 && rows > s.lim().RowLimit {
 				return &undoLimit{CauseRowLimit, map[string]any{"rows": rows, "limit": s.lim().RowLimit},
 					fmt.Errorf("it changed %d rows (with what triggers and cascades changed), and one action may change at most %d: ask a person to undo it", rows, s.lim().RowLimit)}
@@ -1255,6 +1258,10 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 			s.run("ROLLBACK")
 			return st.Ask(rows, false)
 		}
+	}
+	// Агентов остановили, пока действие шло, — оно не фиксируется.
+	if err := st.Halted(); err != nil {
+		return fail(err)
 	}
 	// Клиент отказался от вызова: о действии агент не узнает и повторит его —
 	// не фиксировать. Это последнее место, где отказ что-то меняет: COMMIT,

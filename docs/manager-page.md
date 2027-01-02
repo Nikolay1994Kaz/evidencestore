@@ -8,7 +8,7 @@ The page itself is in Russian. The words that stand on it are given here with th
 
 **On this page**
 
-- For the reader: [Open the page](#open-the-page), [Who sees what](#who-sees-what), [The list of requests](#the-list-of-requests), [Who is silent](#who-is-silent), [Tasks](#tasks), [Everyone's own journal](#everyones-own-journal), [What agents did in the databases](#what-agents-did-in-the-databases)
+- For the reader: [Open the page](#open-the-page), [Who sees what](#who-sees-what), [The list of requests](#the-list-of-requests), [Who is silent](#who-is-silent), [Tasks](#tasks), [Everyone's own journal](#everyones-own-journal), [What agents did in the databases](#what-agents-did-in-the-databases), [Rules and people](#rules-and-people)
 - [What the page proves and what it does not](#what-the-page-proves-and-what-it-does-not)
 - For the administrator: [Set it up](#set-it-up), [Settings](#reference-settings), [Who looked at what](#who-looked-at-what), [The list in Postgres](#the-list-in-postgres), [The API](#reference-the-api)
 - [If something goes wrong](#if-something-goes-wrong)
@@ -185,6 +185,26 @@ A row is one action: when, who, in which system, the reason the agent gave, what
 
 **Who sees an action.** The same rules as for requests. An agent that is not on the users file is seen by those who see everyone.
 
+## Rules and people
+
+The tab «Правила и люди» shows who was let in and shut out, and which [rule](rules.md) became another one, newest first. Each card is one change of the [users file](people-and-tokens.md) («Люди») or of the rules file («Правила»), as the gateway recorded it.
+
+![The tab of changes: akhmetov added two rules and lowered a limit from 100 records to 50, with the words «new limits, OPS-12»; somebody gave sidorov access to pg-shop by hand; akhmetov took the manager's page from petrova with esgate users access](assets/settings.png)
+
+*Every change has a time, and the command or the words it was made with. The one in the middle was made with an editor, so there is no name.*
+
+| On the page | Meaning |
+|---|---|
+| «akhmetov · esgate users access» | Who changed the file, and with which command, as the command itself says. Words in place of a command come from [`esgate changed`](cli.md#esgate-changed) |
+| «правка файла руками: чья — неизвестно» | The file was changed with an editor, or by a script that left no name |
+| «доступ: + pg-shop, − llm» | The person may use `pg-shop` now, and the models no longer |
+| «новый токен» | The person has another token. The one before no longer works |
+| «правило 2 … изменили: + меняет до 50 записей за раз, − меняет до 100 записей за раз» | Rule 2 lets an agent change 50 records at once now, and not 100 |
+| «поменяли, пока шлюз стоял» | The gateway was stopped. It saw the change when it started, and the time is that of the start |
+| «Записано впервые» | How the file was when the gateway began to watch it |
+
+Only a person who sees everyone (`"sees": ["*"]`) has this tab: the records hold the names and the rights of all. It is there when the gateway has recorded something. The latest 500 changes are shown; the rest are in the [receipts](gateway-receipts.md#a-change-of-the-rules-or-of-the-people) and in the store.
+
 ## What the page proves and what it does not
 
 - **A changed receipt is marked.** If a receipt was changed in the file, taken out of the middle of the chain or signed with another key, its signature or its link does not fit the public key. The row says «не цела» (not intact), and the header counts such receipts, except in your own journal. For the rest, the row goes by the receipts that did check. An action known only from such a receipt is shown by it, with the mark.
@@ -312,7 +332,7 @@ A line is JSON:
 | Field | What it holds |
 |---|---|
 | `time`, `viewer` | When, and who looked |
-| `what` | `request`, `requests`, `routes`, `users`, `ticket`, `tickets`, `action` or `actions` |
+| `what` | `request`, `requests`, `routes`, `users`, `ticket`, `tickets`, `action`, `actions` or `settings`, the tab [«Правила и люди»](#rules-and-people) |
 | `req`, `user` | The number of the opened request or action, and whose it is |
 | `query` | The filter: `user`, `department`, `from`, `to`, `q`, `route`, `why`, `session`, `ticket`, `source`, `outcome` |
 
@@ -390,7 +410,7 @@ Every call needs `Authorization: Bearer <token>` and shows what that person may 
 
 | Call | What it returns |
 |---|---|
-| `GET /api/status` | How many receipts were read, whoever's they are, how many are not intact, `problems`, `since`, the time of the earliest request, and `restored`, when the server came back from a copy (`at`) and when that copy was made (`copied`). For a person who sees only themselves and their agents: these requests |
+| `GET /api/status` | How many receipts were read, whoever's they are, how many are not intact, `problems`, `since`, the time of the earliest request, `settings`, when there are changes of the rules or of the people to show, and `restored`, when the server came back from a copy (`at`) and when that copy was made (`copied`). For a person who sees only themselves and their agents: these requests |
 | `GET /api/me` | Who is looking, `agents`, the agents they answer for, which departments they see, `own` when they see no department, only themselves and their agents, `actions` when the page has servers' receipts |
 | `GET /api/users` | The employees with their totals. `silent` marks the silent ones, and `token_expired` a token past its term. People who never sent a request come last, with `requests` 0 |
 | `GET /api/requests?user=&department=&from=&to=&q=&route=&why=&session=&ticket=&before=&limit=` | The list. `route`: `local`, `cloud`, `refused`, `exposed`, `labelled`. `why`: a reason, such as `iin`, `card`, `sticky`, `route`, `task`, `down` |
@@ -400,6 +420,7 @@ Every call needs `Authorization: Bearer <token>` and shows what that person may 
 | `GET /api/tickets/{number}?user=&department=&from=&to=` | One task: totals, `people`, `models`, `sessions`, `actions` |
 | `GET /api/actions?user=&department=&from=&to=&q=&source=&outcome=&before=&limit=` | `{"status": …, "actions": […], "reads": […]}`. `outcome`: `committed`, `refused`, `failed`, `unknown`, `pending` |
 | `GET /api/actions/{ref}` | One action with its whole text |
+| `GET /api/settings` | The latest 500 changes of the rules and of the people, newest first: the [body of each receipt](gateway-receipts.md#a-change-of-the-rules-or-of-the-people) with its `time` and `seq`, `intact` and `problem`. `403` for a person who does not see everyone |
 | `POST /api/passes`, `POST /api/passes/redeem` | A one-time pass, and the token for it |
 
 `from` and `to` are RFC 3339 times, or `YYYY-MM-DD` for a day in UTC. `limit` is the number of rows: 100 by default, 500 at most. For the next page, put the number of the last row (`req` of a request, `ref` of an action) into `before`. A call over `max_requests` gets `503` with `Retry-After: 2`.

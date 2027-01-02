@@ -20,6 +20,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 button.main { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
 button.allow { background:var(--ok); border-color:var(--ok); color:#fff; font-weight:600; }
 button.deny { border-color:var(--bad); color:var(--bad); font-weight:600; }
+button.halt { background:var(--bad); border-color:var(--bad); color:#fff; font-weight:600; }
 .linklike { border:none; background:none; color:var(--accent); padding:0; }
 .cards { display:grid; gap:12px; }
 .ask { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--warn); border-radius:10px; padding:14px 16px; display:grid; gap:8px; }
@@ -45,6 +46,7 @@ button.deny { border-color:var(--bad); color:var(--bad); font-weight:600; }
 .box { border-radius:8px; padding:10px 12px; margin:10px 0; font-size:14px; overflow-wrap:anywhere; }
 .box p { margin:0 0 6px; } .box p:last-child { margin:0; }
 .box.ok { background:var(--ok-bg); color:var(--ok-text); } .box.bad { background:var(--bad-bg); color:var(--bad-text); }
+.box.halt { border:1px solid var(--bad); margin:16px 0 0; } .box.halt b { font-size:16px; } .box.halt button { margin-top:4px; }
 .box.warn { background:var(--warn-bg); color:var(--warn-text); } .box.plain { background:var(--bg); }
 .detail { position:fixed; inset:0; background:rgba(20,24,33,.45); display:flex; justify-content:flex-end; }
 .detail .card { background:var(--card); width:min(760px,100%); height:100%; overflow:auto; padding:20px 24px 0; position:relative; display:flex; flex-direction:column; }

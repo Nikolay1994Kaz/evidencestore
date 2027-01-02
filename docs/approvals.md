@@ -4,6 +4,8 @@
 
 An agent makes small changes by itself. A larger change waits until a person has read it on a web page and allowed it. This works for every system behind [the MCP server](mcp-server.md): PostgreSQL, 1C and a system with an HTTP API. The page is a separate service, `esapprove`.
 
+The same page has a button that [stops all agents at once](#stop-all-agents).
+
 This text is for the administrator who sets approvals up, and for the people who decide.
 
 On this page:
@@ -15,6 +17,7 @@ On this page:
 - [Who may decide](#who-may-decide)
 - [A small company](#a-small-company)
 - [How long a call waits](#how-long-a-call-waits)
+- [Stop all agents](#stop-all-agents)
 - [Set it up with the installer](#set-it-up-with-the-installer)
 - [Set it up by hand](#set-it-up-by-hand)
 - [Settings of esapprove](#settings-of-esapprove)
@@ -136,7 +139,7 @@ A server that [came back from last night's copy](backup.md) does not know what t
 
 So the restored server forgets every request that has not been carried out in the copy, the allowed ones too. The page shows them as «больше не действует», and a call with such a number is refused. The agent asks again. Then the page says above the new request that the same was asked before the restore, by whom it was allowed, and that nobody can see here whether it was made. It says so however much time has passed, until the same change has been made after the restore. **Look into the database or the system before you allow it.**
 
-A request made after the copy and before the failure is not known here at all. So for a week the page has a line at its top: the server came back from a copy of that time, and what was asked and allowed after it is not here.
+A request made after the copy and before the failure is not known here at all. So for a week the page has a line at its top: the server came back from a copy of that time, and what was asked and allowed after it is not here. A [stop of the agents](#stop-all-agents) after the copy is forgotten too, and the line says so.
 
 ## Who may decide
 
@@ -259,6 +262,41 @@ The call with the number waits until a person has decided, for as long as both t
 - **After the wait the person's token is checked again.** Access taken away while the call waited stops it.
 - **With `"wait": "0s"`** calls do not wait. The agent is told to stop, and learns of the decision from the line the person pastes.
 
+## Stop all agents
+
+Something is wrong: prices have changed, orders vanish, and nobody knows yet why. The person presses «Остановить агентов» at the top of the page. From that moment no agent reads or changes anything through the servers of this page, until people let them go on.
+
+![The page of approvals while the agents are stopped. A red box says who has stopped them, when and why, names the systems where no agent reads or changes anything, and has a button that lets them go on](assets/agents-stopped.png)
+
+*Petrova has stopped the agents. Everybody who decides here sees it, and who may let them go on has the button for it.*
+
+| Question | Answer |
+|---|---|
+| **Who can stop them** | Everybody who decides on this page. The reason is optional: a needless stop costs minutes |
+| **Who can let them go on** | The person who stopped them, or a person who sees all departments (`"sees": ["*"]`). So the head of one department does not undo the stop of the director |
+| **How long it holds** | Until a person lets them go on. It has no term, and a restart of the page or of a server does not end it |
+
+What happens at the servers:
+
+- **A new call is refused**, a read too. The agent is told who has stopped the agents, when and why, and that it must not retry or look for another way.
+- **A change that is under way is not finished**, as long as that is possible. In PostgreSQL it is rolled back instead of committed. What has gone to 1C or to a system with an HTTP API cannot be called back.
+- **A call that waits for a decision ends.** Its request stays on the page. An approval given meanwhile runs nothing, and its 15 minutes go by.
+- **The receipts show it.** Each refusal has the cause `stopped`. It counts toward no limit and raises no alert.
+
+What goes on: the models, the gateway and the [chat](chat.md). People get their answers there, without the databases.
+
+**What the button does not reach:**
+
+- a server without the section [`approvals`](#settings-of-esmcp-the-section-approvals). The installer writes it to every server of the machine; on a server set up by hand you write it. The page names the servers that stop, and `esmcp -check` prints `approvals:` when the section is there;
+- a program that goes to the database with a password of its own, past `esmcp`;
+- what Claude Code and Codex do with the files on a person's machine.
+
+**When the page does not open**, the administrator stops the servers themselves: `sudo systemctl stop 'esmcp-*'`, and `start` with the names of the servers to go on.
+
+If a server cannot read whether the agents are stopped, it refuses the call and says so in its log. After [a restore from a copy](#after-a-restore-from-a-copy) the page does not know of a stop that came after the copy: press the button again.
+
+The stop and its end are [signed receipts](#decisions-as-evidence) of the page, with the name and the words.
+
 ## Set it up with the installer
 
 One run of the installer on the office server sets up the page, for a new server or for one that is there already:
@@ -271,6 +309,15 @@ One run of the installer on the office server sets up the page, for a new server
 ```powershell
 .\install-mcp.ps1 -Name pg-shop -ApproveOver 50 -Approvers petrova        # Windows, as administrator
 ```
+
+**Only the button that stops agents**, and no change that waits: leave out the number.
+
+```sh
+./install-mcp.sh --name pg-shop --approvers petrova                       # Linux
+.\install-mcp.ps1 -Name pg-shop -Approvers petrova                        # Windows
+```
+
+The page is one for the whole machine. Every server the installer has set up there follows it, and so does every one that comes later. So the button stops the agents at all of them, whichever server you name in the command.
 
 A person who is not on the list yet is added, and their token is printed: they type it on the page. A person on the list keeps their token. If it is for programs too, the script warns that it may be on their machine, and names [what to do](people-and-tokens.md#a-manager-and-their-agent).
 
@@ -386,6 +433,8 @@ The steps are for Linux. The programs `esapprove` and `esreceipt` are in `/usr/l
 
    The other settings of the server stay as they are.
 
+   With this section the server also follows [the button that stops all agents](#stop-all-agents).
+
    The server must also know whose agent each one is. Give every entry of `agents` an `owner`; over stdio set `owner` next to `agent`.
 
 9. **Restart `esmcp`**, then add `approve_over` to [the rule](#when-a-change-waits).
@@ -440,6 +489,8 @@ The file is `approve.json` by default (`-config`). Relative paths count from its
 
 ## Settings of esmcp: the section approvals
 
+The server needs the section for two things: the decisions on changes that wait, and [the button that stops all agents](#stop-all-agents). With a rule that has no `approve_over` it is there for the button alone.
+
 | Setting | Type | Default | What it does |
 |---|---|---|---|
 | `approvals.receipts` | path | required | The file of the decisions of `esapprove`. The server only reads it |
@@ -471,6 +522,7 @@ The cause is in the receipt of the action. The agent gets the words. A refusal o
 | `not-approved` | The person has allowed a change of their own agent | Another person decides. There is none: [A small company](#a-small-company) |
 | `not-approved` | The decision is dated later than the server's clock says: the clocks of the two services differ | Set the clocks |
 | `denied` | The person has denied the change. The agent is told their words, and not to try another way | Talk with the person |
+| `stopped` | [A person has stopped all agents](#stop-all-agents). Reads are refused too | The person who stopped them, or one who sees all departments, lets them go on |
 
 When the client's access ended while the call waited, the answer is `401` and nothing was done.
 
@@ -492,7 +544,9 @@ A decision is a [receipt](receipts.md) signed by `esapprove`:
 - the step is `allow` or `deny`, and `action` is the number of the request;
 - `body` has the server, the agent, what was shown (`sum`, `rows`), who decided (`by`, `token_id`) and their words.
 
-When the action runs, the whole decision goes into the `approval` field of the action's intent. Who allowed it is in `approved`. The [manager's page](manager-page.md) links the two actions.
+[A stop of the agents](#stop-all-agents) is a receipt with the step `stop`, its end one with the step `resume`. Both have a number of their own in `action`, and in `body` who pressed the button (`by`, `token_id`) and their words (`comment`).
+
+When the action runs, the whole decision goes into the `approval` field of the action's intent. Who allowed it is in `approved`. When a person denied it, or has stopped the agents, the receipt of the refusal names them in `by`. The [manager's page](manager-page.md) links the two actions.
 
 Send the decisions to the store as a source of their own, like the receipts of `esmcp`. Who opened which request is in `view_log`.
 
@@ -500,7 +554,7 @@ Send the decisions to the store as a source of their own, like the receipts of `
 
 - The person sees the text and the number of rows, not which rows they are. Only in a system with an HTTP API do they see the record itself.
 - Whoever holds the person's token, or controls the browser they are signed in with, decides for them. The commands keep that token out of the settings of programs. A person can still paste it there.
-- A decision cannot be forged without the key of `esapprove`. But whoever can write the file of decisions can take a line out of it. A withdrawal taken out leaves the earlier approval good until its 15 minutes are over, and the chain shows the gap. Keep the folder writable for `esapprove` only.
+- A decision cannot be forged without the key of `esapprove`. But whoever can write the file of decisions can take a line out of it. A withdrawal taken out leaves the earlier approval good until its 15 minutes are over, a stop taken out lets the agents go on after a restart of the server, and the chain shows the gap. Keep the folder writable for `esapprove` only.
 - The page is in Russian only.
 
 Checked with Claude Code and Codex on PostgreSQL and on a training 1C: [Testing](testing.md).

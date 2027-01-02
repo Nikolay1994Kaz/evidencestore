@@ -1,0 +1,346 @@
+{
+ "packages": [
+  "./internal/mcpcore/",
+  "./internal/approval/",
+  "./internal/approver/",
+  "./internal/mcpserver/",
+  "./internal/mcphttp/",
+  "./internal/mcp1c/",
+  "./cmd/esmcp/",
+  "./internal/view/"
+ ],
+ "run": "(Stop|Halt|CoreContract|Await|ApprovalEndToEnd|Stats|Metrics|ConfigApprovals|CheckApprovals|Undo|Approv|CheckRules|ActionsNameWhoRefused|ActionsOfARecord)",
+ "note": "Кнопка «Остановить агентов» (DECISIONS, п. 164): квитанции остановки и кто их пишет, отказ вызову до правил, начатое действие перед тем, чего не вернуть, у PostgreSQL, 1С и систем с HTTP API, ожидание решения, слова агенту, показатели.",
+ "mutations": [
+  {
+   "name": "H1 вызов идёт и при остановке",
+   "file": "internal/mcpcore/halt.go",
+   "old": "if s == nil && err == nil || !c.has(tool) {",
+   "new": "if true || s == nil && err == nil || !c.has(tool) {"
+  },
+  {
+   "name": "H2 не прочли состояние — вызов идёт",
+   "file": "internal/mcpcore/halt.go",
+   "old": "if s == nil && err == nil || !c.has(tool) {",
+   "new": "if s == nil || !c.has(tool) {"
+  },
+  {
+   "name": "H3 остановка без раздела approvals — паника",
+   "file": "internal/mcpcore/halt.go",
+   "old": "if p == nil || p.Stops == nil {\n\t\treturn nil, nil\n\t}\n\treturn p.Stops.Now()",
+   "new": "return p.Stops.Now()"
+  },
+  {
+   "name": "H4 причина отказа не названа",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\ta.Outcome, a.Cause, a.By = \"refused\", CauseStopped, s.By\n\twhy := ",
+   "new": "\ta.Outcome, a.By = \"refused\", s.By\n\twhy := "
+  },
+  {
+   "name": "H13 кто остановил — в квитанции не сказано",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\ta.Outcome, a.Cause, a.By = \"refused\", CauseStopped, s.By\n\twhy := ",
+   "new": "\ta.Outcome, a.Cause = \"refused\", CauseStopped\n\twhy := "
+  },
+  {
+   "name": "H5 слова человека агенту не сказаны",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\tif s.Comment != \"\" {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "H6 агенту не сказано, кто остановил",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\t\ts.By, s.Time.UTC()",
+   "new": "\t\t\"somebody\", s.Time.UTC()"
+  },
+  {
+   "name": "H7 не прочли состояние — в квитанции отказ, а не сбой",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\t\ta.Outcome = \"failed\"\n",
+   "new": "\t\ta.Outcome = \"refused\"\n"
+  },
+  {
+   "name": "H8 незнакомый инструмент — отказ остановки",
+   "file": "internal/mcpcore/halt.go",
+   "old": " || !c.has(tool) {",
+   "new": " {"
+  },
+  {
+   "name": "H9 квитанции отказа нет",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\tc.Note(tool, b, why)\n\treturn fmt.Errorf(\"action",
+   "new": "\treturn fmt.Errorf(\"action"
+  },
+  {
+   "name": "H10 начатое действие доводится",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\tif s == nil {\n\t\treturn nil\n\t}\n\ta := st.b.Common()",
+   "new": "\tif s == nil || true {\n\t\treturn nil\n\t}\n\ta := st.b.Common()"
+  },
+  {
+   "name": "H11 не прочли состояние — начатое доводится",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\tif err != nil {\n\t\treturn fmt.Errorf(\"whether people have stopped the agents could not be read, so the action did not go on: %w\", err)\n\t}\n",
+   "new": "\tif err != nil {\n\t\treturn nil\n\t}\n"
+  },
+  {
+   "name": "H12 причина у начатого не записана",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\ta := st.b.Common()\n\ta.Outcome, a.Cause, a.By = \"refused\", CauseStopped, s.By\n",
+   "new": ""
+  },
+  {
+   "name": "H14 кто остановил начатое — не сказано",
+   "file": "internal/mcpcore/halt.go",
+   "old": "\ta := st.b.Common()\n\ta.Outcome, a.Cause, a.By = \"refused\", CauseStopped, s.By\n",
+   "new": "\ta := st.b.Common()\n\ta.Outcome, a.Cause = \"refused\", CauseStopped\n"
+  },
+  {
+   "name": "S1 чужая подпись останавливает",
+   "file": "internal/approval/stop.go",
+   "old": " || s.Keys.Verify(r, r.Time) != nil {",
+   "new": " {"
+  },
+  {
+   "name": "S2 чужая цепочка останавливает",
+   "file": "internal/approval/stop.go",
+   "old": "if err != nil || r.Gateway != s.Gateway || ",
+   "new": "if err != nil || "
+  },
+  {
+   "name": "S3 решение об одном действии сходит за остановку",
+   "file": "internal/approval/stop.go",
+   "old": " || (r.Step != StepStop && r.Step != StepResume)",
+   "new": ""
+  },
+  {
+   "name": "S4 пустили — а агенты стоят",
+   "file": "internal/approval/stop.go",
+   "old": "st.On, st.Time = r.Step == StepStop, r.Time",
+   "new": "st.On, st.Time = true, r.Time"
+  },
+  {
+   "name": "S5 время остановки не известно",
+   "file": "internal/approval/stop.go",
+   "old": "st.On, st.Time = r.Step == StepStop, r.Time",
+   "new": "st.On = r.Step == StepStop"
+  },
+  {
+   "name": "S6 файла решений нет — сбой",
+   "file": "internal/approval/stop.go",
+   "old": "\tif errors.Is(err, os.ErrNotExist) {\n\t\treturn nil\n\t}\n",
+   "new": "\tif errors.Is(err, os.ErrNotExist) {\n\t\treturn err\n\t}\n"
+  },
+  {
+   "name": "S7 файл не читается — агенты работают",
+   "file": "internal/approval/stop.go",
+   "old": "\tif err := w.read(); err != nil {\n\t\treturn nil, err\n\t}",
+   "new": "\tw.read()"
+  },
+  {
+   "name": "S8 дописанное не читается",
+   "file": "internal/approval/stop.go",
+   "old": "fi.Size() == w.at {",
+   "new": "true {"
+  },
+  {
+   "name": "S9 другой файл читается с прежнего места",
+   "file": "internal/approval/stop.go",
+   "old": "\t\tfrom, last = 0, Stop{}\n",
+   "new": ""
+  },
+  {
+   "name": "S10 другой файл — прежняя остановка остаётся",
+   "file": "internal/approval/stop.go",
+   "old": "from, last = 0, Stop{}",
+   "new": "from = 0"
+  },
+  {
+   "name": "S11 остановку помнит, а место — нет",
+   "file": "internal/approval/stop.go",
+   "old": "w.file, w.at, w.last = fi, done, last",
+   "new": "w.file, w.at, _ = fi, done, last"
+  },
+  {
+   "name": "S12 квитанция говорит не то, что сделали",
+   "file": "internal/approval/stop.go",
+   "old": "\tif s.On {\n\t\tstep = StepStop\n\t}",
+   "new": "\tif !s.On {\n\t\tstep = StepStop\n\t}"
+  },
+  {
+   "name": "A1 пустить может любой",
+   "file": "internal/approver/stop.go",
+   "old": "Resume: p.all || p.name == st.By}",
+   "new": "Resume: true}"
+  },
+  {
+   "name": "A2 тот, кто остановил, пустить не может",
+   "file": "internal/approver/stop.go",
+   "old": "Resume: p.all || p.name == st.By}",
+   "new": "Resume: p.all}"
+  },
+  {
+   "name": "A3 тот, кто видит всех, пустить не может",
+   "file": "internal/approver/stop.go",
+   "old": "Resume: p.all || p.name == st.By}",
+   "new": "Resume: p.name == st.By}"
+  },
+  {
+   "name": "A4 право пустить не проверяется",
+   "file": "internal/approver/stop.go",
+   "old": "\tcase !*ask.Stop && !h.Resume:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "A5 остановить второй раз",
+   "file": "internal/approver/stop.go",
+   "old": "\tcase *ask.Stop && h != nil:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "A6 пустить тех, кого не останавливали",
+   "file": "internal/approver/stop.go",
+   "old": "\tcase !*ask.Stop && h == nil:\n\t\ts.fail(w, http.StatusConflict, \"the agents are not stopped\")\n\t\treturn\n",
+   "new": ""
+  },
+  {
+   "name": "A7 не прочли состояние — пишем поверх",
+   "file": "internal/approver/stop.go",
+   "old": "\tcase err != nil:\n\t\ts.cfg.Log.Error(\"whether the agents",
+   "new": "\tcase false:\n\t\ts.cfg.Log.Error(\"whether the agents"
+  },
+  {
+   "name": "A8 длинная причина берётся",
+   "file": "internal/approver/stop.go",
+   "old": "\tif len(comment) > approval.MaxComment {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "A9 причина — несколькими строками",
+   "file": "internal/approver/stop.go",
+   "old": "comment := oneLine(ask.Comment)",
+   "new": "comment := ask.Comment"
+  },
+  {
+   "name": "A10 чьим токеном — не записано",
+   "file": "internal/approver/stop.go",
+   "old": "By: p.name, TokenID: p.tokenID, Comment",
+   "new": "By: p.name, Comment"
+  },
+  {
+   "name": "A11 не записалось — а сказано, что остановлены",
+   "file": "internal/approver/stop.go",
+   "old": "\t\ts.fail(w, http.StatusServiceUnavailable, \"it could not be written, so nothing has changed; the reason is in esapprove's log\")\n\t\treturn\n",
+   "new": ""
+  },
+  {
+   "name": "A12 отказ пустить — без счёта",
+   "file": "internal/approver/stop.go",
+   "old": "\t\ts.stats.refuse(whyNotAll)\n",
+   "new": ""
+  },
+  {
+   "name": "A13 без слова stop — что попросили, решает случай",
+   "file": "internal/approver/stop.go",
+   "old": "err != nil || ask.Stop == nil {",
+   "new": "err != nil {"
+  },
+  {
+   "name": "C1 отказ остановки — в счёт пределов",
+   "file": "internal/mcpcore/state.go",
+   "old": " && a.Cause != CauseStopped && ",
+   "new": " && "
+  },
+  {
+   "name": "D1 кто запретил — не сказано",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\ta.By = d.By\n",
+   "new": ""
+  },
+  {
+   "name": "V2 страница не знает, кто остановил",
+   "file": "internal/view/actions.go",
+   "old": "e.Error, e.By = clip(b.Error, maxActionText), clip(b.By, maxActionWord)",
+   "new": "e.Error = clip(b.Error, maxActionText)"
+  },
+  {
+   "name": "V3 «Было: пусто» у записи, которой не читали",
+   "file": "internal/view/actions.go",
+   "old": "Read: len(c.Before) > 0}",
+   "new": "Read: true}"
+  },
+  {
+   "name": "V1 отказ остановки прячет откат действия",
+   "file": "internal/view/actions.go",
+   "old": " || cause == \"stopped\"",
+   "new": ""
+  },
+  {
+   "name": "W1 ждущий вызов об остановке не узнаёт",
+   "file": "internal/mcpcore/await.go",
+   "old": "\tif s, err := h.p.stopped(); s != nil && err == nil {\n\t\treturn true\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "B1 PostgreSQL: начатое фиксируется",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif err := st.Halted(); err != nil {\n\t\treturn fail(err)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "B2 PostgreSQL: начатый откат доводится",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\tif err := st.Halted(); err != nil {\n\t\t\t\treturn &undoLimit{mcpcore.CauseStopped, map[string]any{\"rows\": rows}, err}\n\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "B3 HTTP API: начатое уходит в систему",
+   "file": "internal/mcphttp/change.go",
+   "old": "\tif err := st.Halted(); err != nil { // агентов остановили\n\t\treturn err\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "B4 1С: начатое уходит в 1С",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\tif err := st.Halted(); err != nil { // агентов остановили\n\t\treturn err\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "R1 сначала правила, потом остановка",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\twhy := c.halt(p.Name, p.Arguments)\n\t\tif why == nil {\n\t\t\twhy = c.gate(p.Name, p.Arguments)\n\t\t}",
+   "new": "\t\twhy := c.gate(p.Name, p.Arguments)\n\t\tif why == nil {\n\t\t\twhy = c.halt(p.Name, p.Arguments)\n\t\t}"
+  },
+  {
+   "name": "R2 вызов об остановке не спрашивает",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\twhy := c.halt(p.Name, p.Arguments)\n",
+   "new": "\t\tvar why error\n"
+  },
+  {
+   "name": "M1 показатель остановки всегда 0",
+   "file": "internal/approver/metrics.go",
+   "old": "\t\tstopped = 1\n",
+   "new": "\t\tstopped = 0\n"
+  },
+  {
+   "name": "E1 сервер остановки не слушает",
+   "file": "cmd/esmcp/main.go",
+   "old": "Source: src, Stops: src.Stops(), URL",
+   "new": "Source: src, URL"
+  },
+  {
+   "name": "E2 -check об остановке молчит",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tif line := a.stoppedText(); line != \"\" {",
+   "new": "\t\tif line := a.stoppedText(); false {"
+  },
+  {
+   "name": "E5 страница об остановке не говорит",
+   "file": "internal/approver/approver.go",
+   "old": "\t\tanswer[\"stopped\"] = h\n",
+   "new": "\t\t_ = h\n"
+  }
+ ]
+}

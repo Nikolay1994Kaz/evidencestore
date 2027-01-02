@@ -236,7 +236,7 @@
     {
       "name": "S5 цикл чистки не чистит",
       "file": "cmd/esgate/main.go",
-      "old": "\t\tg.Tidy()\n\t\tselect {",
+      "old": "\t\tdo()\n\t\tselect {",
       "new": "\t\tselect {"
     },
     {

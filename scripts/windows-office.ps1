@@ -195,6 +195,15 @@ try {
     Check ((Seen).Contains("auth=Basic $login")) "the system gets the key of the answers file"
     $r = Call $ivanov.token $about.servers.jira "update_issue" @{ key = "SUP-1"; fields = @{ priority = "High" } }
     Check (-not $r.Ok -and $r.Text.Contains("https://localhost:8097/") -and (Seen) -notmatch '(?m)^PUT ') "a change waits for a person, with the address of the page: $($r.Text)"
+    # Кнопка «Остановить агентов» на странице одобрений (п. 164): стоит и чтение.
+    $hers = @{ Authorization = "Bearer $([regex]::Match($once, 'the token of petrova [^:]*: (estk_[A-Za-z0-9_-]{43})').Groups[1].Value)" }
+    $r = Fetch "https://localhost:8097/api/stop" $hers '{"stop": true, "comment": "wrong prices"}'
+    $c = Call $ivanov.token $about.servers.jira "get_issue" @{ key = "SUP-1" }
+    $s = Office @("-Status")
+    Check ($r.Status -eq 200 -and -not $c.Ok -and $c.Text.Contains("petrova has stopped all agents (") -and $c.Text.Contains("wrong prices") -and
+        $s.Code -eq 0 -and $s.Text -match "(?m)^ok +approvals .*ALL AGENTS ARE STOPPED by petrova since 20\d\d-") "petrova stops the agents with one button, and -Status says so: $($c.Text)"
+    $r = Fetch "https://localhost:8097/api/stop" $hers '{"stop": false}'
+    Check ($r.Status -eq 200 -and (Call $ivanov.token $about.servers.jira "get_issue" @{ key = "SUP-1" }).Ok) "she lets them go on, and the agent reads again"
     $r = Fetch "https://localhost:8443/openai/chat/completions" @{ "x-es-token" = $ivanov.token; Authorization = "Bearer x" } '{"model":"gpt-5.2","messages":[{"role":"user","content":"the contract of Romashka LLP"}]}'
     Check ($r.Status -eq 200 -and $r.Text.Contains("answered in the office")) "a request with a word of the company is answered by the office's model"
 
@@ -249,6 +258,9 @@ try {
     Check ($r.Code -eq 0 -and (Running "esmcp-desk")) "the reason corrected, the same run goes on from that step"
     $r = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit "install-mcp.ps1") -Name desk -Remove 2>&1
     Check ($LASTEXITCODE -eq 0 -and -not (Get-Service -Name "esmcp-desk" -ErrorAction SilentlyContinue)) "one server is deleted by its own installer"
+    # Страница одобрений дальше без него (P-1202): папку его могут и удалить.
+    $asks = [IO.File]::ReadAllText((Join-Path $data "esapprove\approve.json")) | ConvertFrom-Json
+    Check ((Running "esapprove") -and @($asks.servers | Where-Object { $_.name -eq "desk" }).Count -eq 0 -and @($asks.servers).Count -ge 1) "the page of approvals goes on without it"
 
     # 4. Мастер: человек добавляет базу. PostgreSQL на машине CI есть, служба
     # выключена, пароль postgres — root.
@@ -266,7 +278,7 @@ try {
     $answers = @("1", "pg-shop", "Warehouse", "", "", "shop", "public.orders") + $(if ($psql) { , "y" }) + @("ivanov", "n", "0", "", "y")
     $r = Office @("--window") $answers
     $ini = [IO.File]::ReadAllText((Join-Path $data "office.ini"))
-    Check ($r.Code -eq 0 -and (Running "esmcp-pg-shop") -and @(Moved $before | Where-Object { $_ -ne "esview" }).Count -eq 0) "the wizard adds a database, and nothing but the page is restarted"
+    Check ($r.Code -eq 0 -and (Running "esmcp-pg-shop") -and @(Moved $before | Where-Object { @("esview", "esapprove") -notcontains $_ }).Count -eq 0) "the wizard adds a database, and nothing but the two pages is restarted"
     Check ($ini -match '(?s)\[postgres pg-shop\].*title = Warehouse.*tables = public\.orders.*writers = ivanov' -and -not (Test-Path (Join-Path $data ".install"))) "the answers are kept"
     $null = & $esgate users access -name ivanov -access "llm,jira,pg-shop" 2>&1
     $port = ([IO.File]::ReadAllText((Join-Path $data "server.json")) | ConvertFrom-Json).servers."pg-shop"

@@ -54,7 +54,7 @@
   {
    "name": "R8 отказы по правилам занимают места откатов действия (P-855)",
    "file": "internal/view/actions.go",
-   "old": "!refusedByRules(b.Cause) && b.Tool != \"undo_preview\" {",
+   "old": "!refusedAtOnce(b.Cause) && b.Tool != \"undo_preview\" {",
    "new": "b.Tool != \"undo_preview\" {"
   },
   {

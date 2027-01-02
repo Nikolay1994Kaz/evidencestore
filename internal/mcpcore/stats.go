@@ -63,9 +63,9 @@ var (
 		{"unknown", CauseUnknown}, {"unknown", CauseCannotTell},
 		{"refused", CauseRowLimit}, {"refused", CauseWindowRows}, {"refused", CauseRate},
 		{"refused", CauseNeedsApproval}, {"refused", CauseNotApproved}, {"refused", CauseDenied}, {"refused", CauseRepeated},
-		{"refused", CauseNoRule},
+		{"refused", CauseNoRule}, {"refused", CauseStopped},
 	}
-	readEnds = [][2]string{{"refused", CauseReadLimit}, {"refused", CauseNoRule}, {"failed", CauseRole}}
+	readEnds = [][2]string{{"refused", CauseReadLimit}, {"refused", CauseNoRule}, {"refused", CauseStopped}, {"failed", CauseRole}}
 )
 
 // Expect — чей это счёт: сервера, у которого инструменты ядра c (ядра у агентов

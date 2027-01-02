@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval/approvaltest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
@@ -723,6 +724,41 @@ func TestCheckRules(t *testing.T) {
 		if code := checkRules(c, "", &out, &errb); code != 0 || !strings.Contains(out.String(), "approvals: the decisions of esapprove are read from /var/lib/esapprove/receipts.jsonl; "+want+"\n") {
 			t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
 		}
+	}
+	// Агентов остановили люди — -check так и говорит (п. 164); пустили — молчит; не прочесть —
+	// сказано, что это не проверено.
+	desk := approvaltest.New(t)
+	d := config.Duration(0)
+	c.Approvals = &Approvals{Receipts: desk.Path, Gateway: "esapprove", Wait: &d, keys: gateway.OneKey(desk.Key.Public().(ed25519.PublicKey))}
+	at := time.Date(2026, 12, 30, 9, 5, 0, 0, time.UTC)
+	says := func(what string, stopped bool) {
+		t.Helper()
+		out.Reset()
+		if code := checkRules(c, "", &out, &errb); code != 0 || stopped != strings.Contains(out.String(),
+			"the agents are stopped: director has stopped them on the page of approvals at 2026-12-30 09:05 UTC, and the server refuses every call until people let them go on\n") {
+			t.Errorf("%s: code %d, %s", what, code, out.String())
+		}
+	}
+	says("nobody has stopped them", false)
+	desk.Stop(t, "director", "", true, at)
+	says("stopped", true)
+	desk.Stop(t, "director", "", false, at.Add(time.Minute))
+	says("they go on", false)
+	c.Approvals.Receipts = t.TempDir() // каталог вместо файла
+	out.Reset()
+	if code := checkRules(c, "", &out, &errb); code != 0 || !strings.Contains(out.String(), "note: whether people have stopped the agents is not checked") {
+		t.Errorf("a file that cannot be read: code %d, %s", code, out.String())
+	}
+	_, own, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.decisions(own); err == nil || !strings.Contains(err.Error(), "could not be read") {
+		t.Errorf("the server starts with decisions it cannot read: %v", err)
+	}
+	c.Approvals.Receipts = desk.Path
+	if p, err := c.decisions(own); err != nil || p.Stops == nil || p.Source.Path != desk.Path {
+		t.Errorf("the decisions and the stop come from one file: %+v, %v", p, err)
 	}
 }
 

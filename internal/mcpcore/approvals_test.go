@@ -54,7 +54,13 @@ func (b *bench) session(agent string) *Core {
 	a := &benchAdapter{b: b, agent: agent}
 	return New(Config{Now: func() time.Time { return b.now }, Rules: func() Grant {
 		return Grant{Version: "v1", Rule: 1, Write: true, Undo: true, Limits: b.lim, Owner: b.owner}
-	}, Approvals: &Approvals{Source: b.desk.Source(), URL: deskURL}}, a)
+	}, Approvals: b.approvals()}, a)
+}
+
+// approvals — чьим решениям верит сервер: службе b.desk, и остановке агентов — тоже её.
+func (b *bench) approvals() *Approvals {
+	src := b.desk.Source()
+	return &Approvals{Source: src, Stops: src.Stops(), URL: deskURL}
 }
 
 type benchAdapter struct {
@@ -272,6 +278,9 @@ func TestApprovalThatDoesNotFit(t *testing.T) {
 		o := outcomesIn(t, b.path)
 		if last := o[len(o)-1]; last["approval"] != x || last["approved"] != nil || body.Approved != nil {
 			t.Errorf("%s: the receipt %v", c.name, last)
+		}
+		if who := map[bool]string{true: c.by}[c.cause == CauseDenied]; body.By != who {
+			t.Errorf("%s: who it was: %q", c.name, body.By)
 		}
 		if c.name == "denied" && !strings.Contains(fmt.Sprint(o[len(o)-1]["error"]), ": сначала сделайте копию. Do not try") {
 			t.Errorf("the person's words do not reach the agent: %v", o[len(o)-1]["error"])

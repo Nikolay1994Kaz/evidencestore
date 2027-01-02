@@ -38,6 +38,7 @@
       <button type="button" id="tab-requests" aria-pressed="true">Запросы к моделям</button>
       <button type="button" id="tab-tickets" aria-pressed="false" hidden>Задачи</button>
       <button type="button" id="tab-actions" aria-pressed="false" hidden><span id="tab-actions-name">Действия в базах</span> <span id="n-actions" class="n"></span></button>
+      <button type="button" id="tab-settings" aria-pressed="false" hidden>Правила и люди</button>
     </nav>
     <p id="restored" class="hint restored" hidden></p>
     <div id="routes" class="routes">
@@ -101,6 +102,11 @@
       <p id="a-empty" class="aempty" hidden></p>
       <button id="a-more" type="button" hidden>Показать ещё</button>
     </div>
+    <div id="settings" class="settings" hidden>
+      <p class="hint">Кому что открыли и закрыли и какие правила поменяли. Имя — из команды, которой это сделали; правку файла руками видно, а чья она — нет.</p>
+      <div id="set-list"></div>
+      <p id="set-empty" class="aempty" hidden>Шлюз ещё ничего не записал.</p>
+    </div>
   </section>
 </main>
 <div id="detail" class="detail" hidden>
@@ -109,6 +115,7 @@
     <div id="detail-body"></div>
   </div>
 </div>
+<script src="settings.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

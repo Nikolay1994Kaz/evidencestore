@@ -385,6 +385,8 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`{"outcome":"refused","cause":"denied","agent":"bot"}`,
 		// «Попробовать снова» в чате (P-1191): сказано тому, кто нажал.
 		`{"outcome":"refused","cause":"asked-again","agent":"ivanov","via":"webui","repeats":"a-0"}`,
+		// Агентов остановили люди (п. 164): они об этом знают.
+		`{"outcome":"refused","cause":"stopped","agent":"bot","error":"refused: director has stopped all agents"}`,
 	} {
 		g.sign("esmcp.jsonl", outcome("a-1", b))
 	}

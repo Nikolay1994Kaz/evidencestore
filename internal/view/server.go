@@ -158,6 +158,7 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s.mux.HandleFunc("GET /api/tickets/{ticket}", s.auth("ticket", s.ticket))
 	s.mux.HandleFunc("GET /api/actions", s.auth("actions", s.actions))
 	s.mux.HandleFunc("GET /api/actions/{ref}", s.auth("action", s.action))
+	s.mux.HandleFunc("GET /api/settings", s.auth("settings", s.settings))
 	s.mux.HandleFunc("POST /api/passes", s.auth("pass", s.issuePass))
 	s.mux.HandleFunc("POST /api/passes/redeem", s.redeemPass)
 	return s, nil

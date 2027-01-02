@@ -21,6 +21,7 @@ const (
 	whyToken  = "token"      // нет годного токена
 	whyPerson = "not-person" // токен агента или службы
 	whyOwn    = "own"        // человек решал об изменении своего агента
+	whyNotAll = "resume"     // пустить агентов снова хотел не тот, кто остановил, и не тот, кто видит всех
 )
 
 // decisionSeconds — границы корзин для времени решения: от секунд до суток,
@@ -90,6 +91,10 @@ func (s *Server) Metrics() []metrics.Family {
 	if !oldest.IsZero() {
 		age = max(0, now.Sub(oldest).Seconds())
 	}
+	stopped := 0.0
+	if h, err := s.stops.Now(); h != nil && err == nil {
+		stopped = 1
+	}
 	t := &s.stats
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -107,7 +112,8 @@ func (s *Server) Metrics() []metrics.Family {
 		metrics.One("esapprove_waiting_oldest_seconds", "how long the oldest of them waits; 0 when none does", metrics.Gauge, age),
 		{Name: "esapprove_decisions_total", Help: "decisions of people, by decision: allowed or denied", Type: metrics.Counter, Samples: by("decision", t.decided, Allowed, Denied)},
 		{Name: "esapprove_decision_seconds", Help: "how long a request had waited when a person decided", Type: metrics.Histogram, Samples: t.took.Samples(nil)},
-		{Name: "esapprove_refused_total", Help: "attempts the page refused, by why: token (no valid token), not-person (the token of an agent or a service), own (a change of the person's own agent)", Type: metrics.Counter, Samples: by("why", t.refused, whyToken, whyPerson, whyOwn)},
+		{Name: "esapprove_refused_total", Help: "attempts the page refused, by why: token (no valid token), not-person (the token of an agent or a service), own (a change of the person's own agent), resume (the agents were stopped by somebody else, and the person does not see everybody)", Type: metrics.Counter, Samples: by("why", t.refused, whyToken, whyPerson, whyOwn, whyNotAll)},
+		metrics.One("esapprove_agents_stopped", "1 while the agents are stopped by a person: no server that follows this page does anything for them", metrics.Gauge, stopped),
 		metrics.One("esapprove_receipts_not_intact", "receipts of the servers whose signature or link failed: a request among them cannot be decided on", metrics.Gauge, float64(st.NotIntact)),
 	}
 }

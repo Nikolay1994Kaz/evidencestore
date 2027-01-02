@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval/approvaltest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
@@ -310,7 +311,7 @@ func TestCoreContract(t *testing.T) {
 	coretest.Run(t, coretest.Adapter{
 		New: func(t *testing.T, agent string, r mcpcore.Receipts, lim mcpcore.Limits, log *slog.Logger, sys *coretest.System) *mcpcore.Core {
 			f := newFake(t, sys)
-			return New(Config{Agent: agent, URL: f.srv.URL + "/hs/es", User: "esmcp",
+			return New(Config{Agent: agent, URL: f.srv.URL + "/hs/es", User: "esmcp", Approvals: sys.Approvals,
 				ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway,
 				RowLimit: lim.RowLimit, ActionsPerMinute: lim.ActionsPerMinute, WindowRows: lim.WindowRows, Window: lim.Window}, log).Core()
 		},
@@ -544,6 +545,25 @@ func TestCancelBeforeSend(t *testing.T) {
 	}
 	rs := e.receipts(t)
 	if len(rs) != 2 || rs[1].body.Outcome != "failed" || rs[1].body.Cause != mcpcore.CauseCancelled {
+		t.Fatalf("receipts: %s", bodies(rs))
+	}
+}
+
+// Людям понадобилось остановить агентов, когда намерение уже записано, а в 1С ещё ничего не
+// ушло: не уходит (DECISIONS, п. 164).
+func TestStopBeforeSend(t *testing.T) {
+	desk := approvaltest.New(t)
+	src := desk.Source()
+	e := newEnv(t, Config{Approvals: &mcpcore.Approvals{Source: src, Stops: src.Stops()}})
+	e.s.beforeSend = func() { desk.Stop(t, "director", "", true, time.Now()) }
+	if text, isErr, _ := e.call(t, context.Background(), "execute", ops); !isErr || !strings.Contains(text, "director has stopped all agents") {
+		t.Fatalf("%v %s", isErr, text)
+	}
+	if len(e.f.sent()) != 0 {
+		t.Fatal("the action went to 1C after the agents were stopped")
+	}
+	rs := e.receipts(t)
+	if len(rs) != 2 || rs[1].body.Outcome != "refused" || rs[1].body.Cause != mcpcore.CauseStopped {
 		t.Fatalf("receipts: %s", bodies(rs))
 	}
 }

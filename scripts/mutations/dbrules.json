@@ -159,8 +159,8 @@
   {
    "name": "G14 отказы по правилам — в счёте пределов",
    "file": "internal/mcpcore/state.go",
-   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole && !ByRules(a.Cause) {",
-   "new": "if action && a.Cause != CauseRate && a.Cause != CauseRole {"
+   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole && a.Cause != CauseStopped && !ByRules(a.Cause) {",
+   "new": "if action && a.Cause != CauseRate && a.Cause != CauseRole && a.Cause != CauseStopped {"
   },
   {
    "name": "G15 расход чужого агента при правилах — по своему окну",

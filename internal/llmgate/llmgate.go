@@ -1276,6 +1276,15 @@ func (g *Gateway) receipt(action, step string, at time.Time, body any) (written 
 	return g.appendLocked(action, step, at, raw)
 }
 
+// Record кладёт в цепочку шлюза квитанцию не о запросе: о смене правил и списка людей
+// (internal/setlog, п. 165). written — строка в файле, даже если сброс на диск не удался.
+func (g *Gateway) Record(action, step string, at time.Time, body any) (written bool, err error) {
+	if written, err = g.receipt(action, step, at, body); written {
+		g.stats.add(&g.stats.recorded, action)
+	}
+	return written, err
+}
+
 // outcome кладёт квитанцию ответа. Не легла (диск полон или отказал) —
 // шлюз держит её и кладёт первой при следующей квитанции или при остановке:
 // иначе квитанция запроса оставалась одна и читалась как запрос, который

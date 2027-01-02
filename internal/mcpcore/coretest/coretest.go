@@ -20,7 +20,9 @@
 //     (mcpcore.Settler);
 //   - вызов из чата (токен доверенной службы, человек — в её заголовке) идёт
 //     под именем человека, в его пределах, а служба названа в каждой его
-//     квитанции — и в исходе, который выяснен потом (п. 156).
+//     квитанции — и в исходе, который выяснен потом (п. 156);
+//   - люди остановили агентов — вызов в систему не идёт, а начатое изменение не
+//     фиксируется; пустили снова — идёт (п. 164).
 //
 // PostgreSQL проходит договор в internal/mcpserver (TestCoreContract).
 package coretest
@@ -45,6 +47,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval/approvaltest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
@@ -79,6 +82,9 @@ type Adapter struct {
 // изменение агента дошло до системы (Change), и что он фиксирует (Commit);
 // договор решает, чем она ответит, и смотрит, что в ней было.
 type System struct {
+	// Approvals — служба одобрений теста: New отдаёт её ядру; nil — её нет.
+	Approvals *mcpcore.Approvals
+
 	mu       sync.Mutex
 	fail     bool   // Change отвергнет изменение
 	lose     bool   // Commit оборвётся: зафиксировано ли, неизвестно
@@ -330,6 +336,7 @@ func Run(t *testing.T, a Adapter) {
 			t.Fatalf("the outcome of the cancelled action: %+v", o)
 		}
 	})
+	t.Run("agents stopped by a person do nothing", func(t *testing.T) { stoppedByPeople(t, a) })
 	t.Run("the core guards against a commit without its intent", func(t *testing.T) {
 		Guard(t)
 	})
@@ -611,6 +618,46 @@ func oneCallCancel(t *testing.T, a Adapter) {
 	}
 	if o := outcome(read(t, e.r.Path, e.key)); o == nil || o.body.Outcome != "committed" || o.body.Cause != "" {
 		t.Fatalf("the outcome of the action the client gave up on: %+v; want committed, as in the system", o)
+	}
+}
+
+// stoppedByPeople — люди остановили агентов: вызов до системы не доходит, и в ответе — кто
+// остановил и почему; начатое изменение не фиксируется; пустили снова — всё идёт. У
+// системы, где изменение и фиксация — один вызов, начатое проверяет сам адаптер.
+func stoppedByPeople(t *testing.T, a Adapter) {
+	desk := approvaltest.New(t)
+	src := desk.Source()
+	e, sys := newEnv(t), &System{Approvals: &mcpcore.Approvals{Source: src, Stops: src.Stops()}}
+	c := a.New(t, "support-bot", e.r, mcpcore.Limits{ActionsPerMinute: 2}, nil, sys)
+	stopped := func(what string, changes int) {
+		t.Helper()
+		text, isErr := answered(t, call(c, context.Background(), a))
+		if !isErr || !strings.Contains(text, "director has stopped all agents") || !strings.Contains(text, `"prices went wrong"`) {
+			t.Fatalf("%s: %v %s", what, isErr, text)
+		}
+		if got, commits := sys.counts(); got != changes || commits != 0 {
+			t.Fatalf("%s: %d changes, %d commits", what, got, commits)
+		}
+		if o := outcome(read(t, e.r.Path, e.key)); o == nil || o.body.Outcome != "refused" || o.body.Cause != mcpcore.CauseStopped || o.body.By != "director" || o.body.Agent != "support-bot" {
+			t.Fatalf("%s: the outcome %+v", what, o)
+		}
+	}
+	desk.Stop(t, "director", "prices went wrong", true, time.Now())
+	for range 3 { // в предел действий за минуту отказы не идут
+		stopped("the agents are stopped", 0)
+	}
+	desk.Stop(t, "director", "", false, time.Now())
+	if !a.OneCall {
+		sys.onChange = func() { desk.Stop(t, "director", "prices went wrong", true, time.Now()) }
+		stopped("stopped while the change was in the system", 1)
+		sys.onChange = nil
+		desk.Stop(t, "director", "", false, time.Now())
+	}
+	if text, isErr := answered(t, call(c, context.Background(), a)); isErr {
+		t.Fatalf("the agents may go on: %s", text)
+	}
+	if _, commits := sys.counts(); commits != 1 {
+		t.Fatalf("the agents may go on: %d commits", commits)
 	}
 }
 

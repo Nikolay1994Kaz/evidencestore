@@ -868,11 +868,12 @@ func TestApprovalEndToEnd(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
+	page := approval.Source{Path: b.own.Path, Keys: gateway.OneKey(b.own.Key.Public().(ed25519.PublicKey)), Gateway: "esapprove"}
 	agent := mcp1c.New(mcp1c.Config{Agent: "ivanov", URL: srv.URL, User: "esmcp", ReceiptsPath: b.chain.Path, HeadPath: b.chain.Head, Key: b.key, Gateway: "esmcp",
 		Rules: func() mcpcore.Grant {
 			return mcpcore.Grant{Version: "v", Rule: 1, Write: true, Limits: mcpcore.Limits{RowLimit: 100, WindowRows: 1000, Window: time.Hour, Approve: true, ApproveOver: 2}}
 		},
-		Approvals: &mcpcore.Approvals{Source: approval.Source{Path: b.own.Path, Keys: gateway.OneKey(b.own.Key.Public().(ed25519.PublicKey)), Gateway: "esapprove"}, URL: "https://approve.example.com/"}}, nil)
+		Approvals: &mcpcore.Approvals{Source: page, Stops: page.Stops(), URL: "https://approve.example.com/"}}, nil)
 	execute := func(by string) string {
 		t.Helper()
 		args := `{"ops":[{"op":"mark","type":"Справочник.Товары","ref":"1","value":true}],"reason":"<лишний> & старый","approval":"` + by + `"}`
@@ -909,8 +910,19 @@ func TestApprovalEndToEnd(t *testing.T) {
 	if r := b.requests("t-petrova")[0]; r.Status != Used || r.Ran == nil || r.Ran.Outcome != "committed" {
 		t.Fatalf("on the page: %+v", r)
 	}
+	// Остановка на той же странице доходит до того же сервера (п. 164).
+	if code, why := b.press("t-petrova", true, "разбираемся"); code != 200 {
+		t.Fatalf("%d %s", code, why)
+	}
+	if out := execute(""); !strings.Contains(out, `petrova has stopped all agents (`) || !strings.Contains(out, `разбираемся`) {
+		t.Errorf("stopped: %s", out)
+	}
 	if fmt.Sprint(sent) != "[2 100]" {
 		t.Errorf("1C got the budgets %v", sent)
+	}
+	b.press("t-petrova", false, "")
+	if out := execute(""); !strings.Contains(out, "needs a person's approval") || len(sent) != 3 {
+		t.Errorf("the agents go on: %s", out)
 	}
 }
 
